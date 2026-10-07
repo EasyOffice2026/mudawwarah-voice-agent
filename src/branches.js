@@ -103,10 +103,28 @@ const normaliseArea = (text) =>
     .replace(/^(ال|al[\s-]+|el[\s-]+)/, '')
     .replace(/[^a-z0-9؀-ۿ]+/g, '');
 
-/** The zone an area name belongs to, or null. */
+/**
+ * The zone an area name belongs to, or null. An exact name wins; otherwise the
+ * longest zone name inside the text, so "Sabah Al Ahmad block A" or
+ * "مدينة صباح الأحمد" still match (very short names only match exactly).
+ */
 export const matchZone = (area, zones) => {
   const wanted = normaliseArea(area);
-  return wanted ? zones.find((z) => [z.nameEn, z.nameAr].some((n) => n && normaliseArea(n) === wanted)) || null : null;
+  if (!wanted) return null;
+  const names = (z) => [z.nameEn, z.nameAr].filter(Boolean).map(normaliseArea);
+  const exact = zones.find((z) => names(z).includes(wanted));
+  if (exact) return exact;
+  let best = null;
+  let bestLength = 0;
+  for (const zone of zones) {
+    for (const name of names(zone)) {
+      if (name.length >= 4 && name.length > bestLength && wanted.includes(name)) {
+        best = zone;
+        bestLength = name.length;
+      }
+    }
+  }
+  return best;
 };
 
 export const zoneName = (zone, lang) => (lang === 'ar' && zone.nameAr ? zone.nameAr : zone.nameEn);
