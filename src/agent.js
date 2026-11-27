@@ -130,8 +130,18 @@ export const describeCart = (cart, catalogue, lang = 'en') => {
     .join('\n')}\n${lang === 'ar' ? 'المجموع' : 'Subtotal'}: ${money(subtotal)}`;
 };
 
-export const allowedPaymentMethods = (settings, onlinePayment = false) => {
+/**
+ * How a customer may pay. `viaWebsite` is for a restaurant paid through its website's payment page: the website
+ * refuses any method the restaurant has not switched on, so cash is offered only where the restaurant takes cash,
+ * and with online payment on, a card means the payment page too (there is no card machine choice beside it).
+ * The list can be empty: a restaurant that takes online payment only, while its payment page is off.
+ */
+export const allowedPaymentMethods = (settings, onlinePayment = false, viaWebsite = false) => {
   const configured = String(settings.paymentMethods || '').split(',').map((m) => m.trim().toUpperCase());
+  if (viaWebsite) {
+    const onDelivery = (onlinePayment ? ['CASH'] : ['CASH', 'CARD']).filter((m) => configured.includes(m));
+    return onlinePayment ? ['ONLINE', ...onDelivery] : onDelivery;
+  }
   const methods = ['CASH', 'CARD'].filter((m) => m === 'CASH' || configured.includes(m));
   if (onlinePayment) methods.unshift('ONLINE');
   return methods;
@@ -188,7 +198,7 @@ const zoneLines = (zones, settings) =>
     })
     .join('\n');
 
-export const systemPrompt = ({ settings, catalogue, session, restaurantName, onlinePayment = false, branches = [], branchStatus = () => ({ open: true }), zones = [] }) => {
+export const systemPrompt = ({ settings, catalogue, session, restaurantName, onlinePayment = false, viaWebsite = false, branches = [], branchStatus = () => ({ open: true }), zones = [] }) => {
   const isOpen = settings.isOpen !== 'false';
   const { missing, orderType } = missingForOrder(session, settings, branches, zones);
   const chosenBranch = branches.find((b) => b.id === session.pickupLocationId);
@@ -196,7 +206,12 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
   const deliveryAreas = zones.length
     ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones.\n`
     : '';
-  const payments = allowedPaymentMethods(settings, onlinePayment);
+  const payments = allowedPaymentMethods(settings, onlinePayment, viaWebsite);
+  const paymentRule = !payments.length
+    ? 'Payment: none can be taken on WhatsApp right now. Say so kindly, do not take the order, and suggest ordering on the website.'
+    : payments.length === 1 && payments[0] === 'ONLINE'
+      ? `Payment: ONLINE only (${PAYMENT_LABELS.ONLINE}). It is already chosen, so do not ask how they want to pay, and never offer cash or card on delivery. The system sends the payment link after the order is placed.`
+      : `Payment options: ${payments.map((m) => `${m} (${PAYMENT_LABELS[m]})`).join(', ')}${onlinePayment ? ' — recommend ONLINE first; the system sends the payment link after the order is placed.' : '.'}`;
   const c = session.customer || {};
   const known = [
     c.name && `name: ${c.name}`,
@@ -237,7 +252,7 @@ SELLING
 COMPLETING THE ORDER
 - When the customer is done, collect whatever is still missing, one or two questions at a time, and record it in "customer", "orderType" and "paymentMethod" (only what was said in this message; null otherwise).
 - ${pickup ? 'Delivery and pickup are both offered; ask which they prefer if unknown.' : 'Delivery only.'} Delivery needs area, block, street and building.
-- Customers may share a WhatsApp location pin (it appears as "[Shared a map location …]"). Thank them; the pin goes to the driver. Take area/block/street/building from the pin's address text when it contains them, and still ask for anything missing. Payment options: ${payments.map((m) => `${m} (${PAYMENT_LABELS[m]})`).join(', ')}${onlinePayment ? ' — recommend ONLINE first; the system sends the payment link after the order is placed.' : '.'}
+- Customers may share a WhatsApp location pin (it appears as "[Shared a map location …]"). Thank them; the pin goes to the driver. Take area/block/street/building from the pin's address text when it contains them, and still ask for anything missing. ${paymentRule}
 - When everything is known and the customer wants to finish, set action "place_order". The system then shows the customer the exact order from CURRENT CART with the total and asks them to confirm, so do not list the items or prices yourself in that reply. When the customer confirms (yes, إي، تمام، أكد), set "place_order" again and the order is placed. Never claim an order is placed or paid yourself — the system confirms it with an order number and sends the payment link.
 - Once an order is placed the kitchen is notified automatically and the customer receives updates here when it is being prepared, ready, out for delivery and delivered; if asked, say so.
 - Actions: "show_cart" when they ask what is in the cart; "clear_cart" only when clearly asked; "order_status" when they ask where their order is or want to track it; "human" when they want to talk to a person or a staff member.
@@ -311,7 +326,9 @@ export const applyCustomerDetails = (session, result, options = {}) => {
   }
   session.customer = customer;
   if (result.orderType) session.orderType = result.orderType;
-  if (result.paymentMethod && (result.paymentMethod !== 'ONLINE' || options.onlinePayment)) session.paymentMethod = result.paymentMethod;
+  // `allowed` (when given) is the full list for this restaurant: a method outside it is never recorded.
+  const accepted = options.allowed ? options.allowed.includes(result.paymentMethod) : result.paymentMethod !== 'ONLINE' || options.onlinePayment;
+  if (result.paymentMethod && accepted) session.paymentMethod = result.paymentMethod;
   return session;
 };
 

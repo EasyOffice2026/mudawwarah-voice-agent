@@ -17,7 +17,8 @@ app.get('/health', (_req, res) =>
     ok: true,
     whatsapp: isWhatsappConfigured(),
     openai: isOpenAiConfigured(),
-    payment: payment.isOnlinePaymentEnabled() ? config.payment.provider : 'none',
+    // "website": the restaurant's website takes the payment; whether it is on is the website's own setting.
+    payment: payment.viaWebsite() || payment.isOnlinePaymentEnabled() ? config.payment.provider : 'none',
     tenant: config.mdawra.tenant,
   }),
 );
@@ -71,7 +72,8 @@ app.post('/webhook', (req, res) => {
 // Payment gateway return / webhook. The result is always re-checked with the
 // provider before an order is treated as paid.
 app.all('/payments/callback', async (req, res) => {
-  if (!payment.isOnlinePaymentEnabled()) return res.status(404).send('Online payment is not enabled');
+  // Paid through the website, the gateway reports to the website, never here.
+  if (payment.viaWebsite() || !payment.isOnlinePaymentEnabled()) return res.status(404).send('Online payment is not enabled');
   try {
     const status = await payment.getPaymentStatus({ ...req.query, ...(req.body || {}) });
     const entry = orders.byPaymentReference(status.reference);

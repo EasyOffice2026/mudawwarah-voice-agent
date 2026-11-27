@@ -47,7 +47,11 @@ complaints.push(...readJson(COMPLAINTS_FILE, []));
 
 const persist = () => writeJson(FILE, Object.fromEntries(tracked));
 
-export const track = ({ order, phone, lang, paymentMethod, paymentReference = null, paymentUrl = null, pickupBranch = null }) => {
+/**
+ * `paidThroughWebsite`: the order waits on the website's own payment page. The website keeps it from the kitchen
+ * until it is paid, so the kitchen's copy (`kitchenText`) is held back here too and sent when the payment shows.
+ */
+export const track = ({ order, phone, lang, paymentMethod, paymentReference = null, paymentUrl = null, pickupBranch = null, paidThroughWebsite = false, kitchenText = null }) => {
   const entry = {
     id: order.id,
     orderNumber: order.orderNumber,
@@ -59,6 +63,8 @@ export const track = ({ order, phone, lang, paymentMethod, paymentReference = nu
     paymentReference,
     paymentUrl,
     pickupBranch,
+    paidThroughWebsite,
+    kitchenText,
     paid: paymentMethod !== 'ONLINE',
     status: order.status || 'PENDING',
     receiptAsked: false,
@@ -119,7 +125,24 @@ export const markPaid = async (entry) => {
   entry.paid = true;
   persist();
   await wa.sendText(entry.phone, t(entry.lang).paymentReceived(entry.orderNumber));
-  await notifyKitchen(`Order ${entry.orderNumber} PAID online — start preparing.`);
+  // An order paid on the website's page was held back from the kitchen until now: this is its first notice.
+  await notifyKitchen(entry.kitchenText ? `${entry.kitchenText}\nPAID online — start preparing.` : `Order ${entry.orderNumber} PAID online — start preparing.`);
+};
+
+/**
+ * An order waiting on the website's payment page, read from its status there: still PENDING means not paid yet;
+ * the website confirms it the moment the payment arrives, and cancels it when the payment fails or is given up.
+ * Returns true when this pass has said all there is to say about the new status.
+ */
+const settleWebsitePayment = async (entry, status) => {
+  if (status === 'CANCELLED') {
+    await wa.sendText(entry.phone, t(entry.lang).unpaidCancelled(entry.orderNumber));
+    untrack(entry.id);
+    return true;
+  }
+  await markPaid(entry);
+  // "Payment received, the kitchen is starting" already covers the confirmation.
+  return status === 'CONFIRMED';
 };
 
 export const markPaymentFailed = async (entry) => {
@@ -163,6 +186,7 @@ export const pollOnce = async () => {
     entry.status = current.status;
     persist();
     try {
+      if (entry.paidThroughWebsite && !entry.paid && (await settleWebsitePayment(entry, current.status))) continue;
       await announceStatus(entry, current.status);
       if (current.status === 'CANCELLED') untrack(entry.id);
       else persist();

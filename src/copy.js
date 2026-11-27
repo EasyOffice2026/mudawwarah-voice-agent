@@ -97,6 +97,9 @@ const dictionary = {
     paymentReceived: (number) => `Payment received for order ${number} — thank you! The kitchen is starting on it now.`,
     paymentFailed: (number) => `The payment for order ${number} did not go through. You can try the link again, or reply "cash" to pay on delivery.`,
     paymentLinkUnavailable: 'The payment link is not available right now, so the order was placed as cash on delivery.',
+    paymentPageDown: 'The payment page could not be opened just now, so the order was not placed and nothing was charged. Please send "confirm" again in a moment.',
+    unpaidCancelled: (number) => `Order ${number} was not paid, so it was cancelled and nothing was charged. Send me your order again whenever you are ready.`,
+    noPaymentNow: 'We cannot take payment on WhatsApp right now, so I cannot place the order here. Please order on our website, or try again a little later.',
     orderFailed: 'Something went wrong placing your order. Nothing was charged — please try again in a moment.',
     status: {
       CONFIRMED: (n) => `Order ${n} is confirmed by the kitchen.`,
@@ -222,6 +225,9 @@ const dictionary = {
     paymentReceived: (number) => `تم استلام الدفع للطلب ${number} — شكراً لك! المطبخ بدأ التجهيز.`,
     paymentFailed: (number) => `ما تم الدفع للطلب ${number}. تقدر تجرب الرابط مرة ثانية، أو رد "كاش" للدفع عند الاستلام.`,
     paymentLinkUnavailable: 'رابط الدفع غير متاح حالياً، فتم تسجيل الطلب دفع عند الاستلام.',
+    paymentPageDown: 'ما قدرنا نفتح صفحة الدفع الحين، فما تم تسجيل الطلب وما انخصم شي. أرسل "تأكيد" مرة ثانية بعد شوي.',
+    unpaidCancelled: (number) => `ما تم الدفع للطلب ${number}، فتم إلغاؤه وما انخصم شي. أرسل لي طلبك مرة ثانية متى ما تبي.`,
+    noPaymentNow: 'ما نقدر نستلم الدفع عن طريق واتساب حالياً، فما أقدر أسجل الطلب هنا. تقدر تطلب من موقعنا، أو جرّب بعد شوي.',
     orderFailed: 'صار خطأ أثناء تسجيل الطلب. ما تم خصم شي — جرّب مرة ثانية بعد قليل.',
     status: {
       CONFIRMED: (n) => `المطبخ أكد الطلب ${n}.`,
