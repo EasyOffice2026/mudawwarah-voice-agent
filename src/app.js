@@ -1,5 +1,6 @@
 import express from 'express';
-import { config, isWhatsappConfigured, isOpenAiConfigured } from './config.js';
+import { config, isWhatsappConfigured } from './config.js';
+import { checkKey } from './openai.js';
 import * as wa from './whatsapp.js';
 import * as orders from './orders.js';
 import * as payment from './payment.js';
@@ -12,16 +13,20 @@ import { verifyMenuToken, renderMenuPage, cartFromPage } from './menuPage.js';
 export const app = express();
 app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
-app.get('/health', (_req, res) =>
+// ok stays true while the server runs (a host restarting it would not fix a bad key); openai is whether OpenAI
+// really accepts the key, with its reason when not, since without it every customer gets "assistant offline".
+app.get('/health', async (_req, res) => {
+  const ai = await checkKey();
   res.json({
     ok: true,
     whatsapp: isWhatsappConfigured(),
-    openai: isOpenAiConfigured(),
+    openai: ai.ok,
+    ...(ai.ok ? {} : { openaiError: ai.error }),
     // "website": the restaurant's website takes the payment; whether it is on is the website's own setting.
     payment: payment.viaWebsite() || payment.isOnlinePaymentEnabled() ? config.payment.provider : 'none',
     tenant: config.mdawra.tenant,
-  }),
-);
+  });
+});
 
 // Meta webhook verification handshake.
 app.get('/webhook', (req, res) => {
