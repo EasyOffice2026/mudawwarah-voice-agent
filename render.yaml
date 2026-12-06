@@ -2,7 +2,10 @@ services:
   - type: web
     name: mudawwarah-voice-agent
     runtime: node
-    plan: free
+    # Starter, not free: Render gives persistent disks only to paid instances,
+    # and a free one sleeps after 15 idle minutes, so a customer's first message
+    # would wait for a cold start. Sessions and orders live on the disk.
+    plan: starter
     buildCommand: npm ci
     startCommand: npm start
     healthCheckPath: /health

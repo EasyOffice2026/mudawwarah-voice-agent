@@ -47,7 +47,16 @@ npm test
 
 ## Deploy
 
-`render.yaml` defines a Render web service with a persistent disk mounted at `/var/data`. Set the secret variables in the Render dashboard, then set the resulting URL as `PUBLIC_URL` and as the Meta webhook URL.
+`render.yaml` defines a Render web service on the **Starter** instance with a 1 GB persistent disk at `/var/data`. It cannot be the free instance: Render gives disks only to paid instances, and a free one sleeps after 15 idle minutes, so a customer's first message would wait for it to wake.
+
+1. Render → **New → Blueprint** → connect this repository → it reads `render.yaml`.
+2. Enter the variables marked `sync: false`: `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `OPENAI_API_KEY`, `KITCHEN_WHATSAPP_NUMBER`. Leave `PUBLIC_URL` for step 4. `ADMIN_TOKEN` is generated.
+3. Deploy. Open `https://<service>.onrender.com/health`: WhatsApp and OpenAI must both be OK.
+4. Set `PUBLIC_URL` to `https://<service>.onrender.com` and redeploy.
+5. Meta app → WhatsApp → Configuration → Webhook: callback URL `https://<service>.onrender.com/webhook`, the same verify token, subscribed to `messages`. This replaces the temporary tunnel.
+6. Send "hi" from an approved tester number. A reply proves the webhook.
+
+Moving to the restaurant's own number later changes only `WHATSAPP_PHONE_NUMBER_ID` (and the token, if it is issued for another app): update them in Render and redeploy.
 
 ## Layout
 
