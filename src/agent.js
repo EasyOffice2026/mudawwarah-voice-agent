@@ -10,7 +10,7 @@ import { matchZone } from './branches.js';
 export const money = (value) => `${Number(value).toFixed(3)} KWD`;
 const round3 = (value) => Number(Number(value).toFixed(3));
 
-export const ACTIONS = ['none', 'show_cart', 'place_order', 'clear_cart', 'order_status', 'human', 'show_menu', 'browse_menu', 'payment_link', 'complaint'];
+export const ACTIONS = ['none', 'show_cart', 'place_order', 'clear_cart', 'order_status', 'human', 'show_menu', 'browse_menu', 'payment_link', 'complaint', 'branch_location'];
 export const ADDRESS_FIELDS = ['area', 'block', 'street', 'building'];
 
 const nullableString = { type: ['string', 'null'] };
@@ -18,7 +18,7 @@ const nullableString = { type: ['string', 'null'] };
 export const RESPONSE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['lang', 'reply', 'add', 'remove', 'photos', 'customer', 'orderType', 'pickupBranch', 'paymentMethod', 'action', 'complaint'],
+  required: ['lang', 'reply', 'add', 'remove', 'photos', 'customer', 'orderType', 'pickupBranch', 'locationBranch', 'paymentMethod', 'action', 'complaint'],
   properties: {
     lang: { type: 'string', enum: ['en', 'ar'], description: 'Language the customer is using.' },
     reply: { type: 'string', description: 'What to say to the customer, in their language. Plain spoken text, 1-3 sentences.' },
@@ -65,6 +65,10 @@ export const RESPONSE_SCHEMA = {
     pickupBranch: {
       type: ['integer', 'null'],
       description: 'Branch number from PICKUP BRANCHES when the customer chose where to collect the order in this message; null otherwise.',
+    },
+    locationBranch: {
+      type: ['integer', 'null'],
+      description: 'With action "branch_location": the number from PICKUP BRANCHES of the branch whose location, map or pin they asked for; null for all branches or any other action. Never changes the order.',
     },
     action: { type: 'string', enum: ACTIONS },
     complaint: {
@@ -130,8 +134,18 @@ export const describeCart = (cart, catalogue, lang = 'en') => {
     .join('\n')}\n${lang === 'ar' ? 'المجموع' : 'Subtotal'}: ${money(subtotal)}`;
 };
 
-export const allowedPaymentMethods = (settings, onlinePayment = false) => {
+/**
+ * How a customer may pay. `viaWebsite` is for a restaurant paid through its website's payment page: the website
+ * refuses any method the restaurant has not switched on, so cash is offered only where the restaurant takes cash,
+ * and with online payment on, a card means the payment page too (there is no card machine choice beside it).
+ * The list can be empty: a restaurant that takes online payment only, while its payment page is off.
+ */
+export const allowedPaymentMethods = (settings, onlinePayment = false, viaWebsite = false) => {
   const configured = String(settings.paymentMethods || '').split(',').map((m) => m.trim().toUpperCase());
+  if (viaWebsite) {
+    const onDelivery = (onlinePayment ? ['CASH'] : ['CASH', 'CARD']).filter((m) => configured.includes(m));
+    return onlinePayment ? ['ONLINE', ...onDelivery] : onDelivery;
+  }
   const methods = ['CASH', 'CARD'].filter((m) => m === 'CASH' || configured.includes(m));
   if (onlinePayment) methods.unshift('ONLINE');
   return methods;
@@ -188,7 +202,7 @@ const zoneLines = (zones, settings) =>
     })
     .join('\n');
 
-export const systemPrompt = ({ settings, catalogue, session, restaurantName, onlinePayment = false, branches = [], branchStatus = () => ({ open: true }), zones = [] }) => {
+export const systemPrompt = ({ settings, catalogue, session, restaurantName, onlinePayment = false, viaWebsite = false, branches = [], branchStatus = () => ({ open: true }), zones = [] }) => {
   const isOpen = settings.isOpen !== 'false';
   const { missing, orderType } = missingForOrder(session, settings, branches, zones);
   const chosenBranch = branches.find((b) => b.id === session.pickupLocationId);
@@ -196,7 +210,12 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
   const deliveryAreas = zones.length
     ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones.\n`
     : '';
-  const payments = allowedPaymentMethods(settings, onlinePayment);
+  const payments = allowedPaymentMethods(settings, onlinePayment, viaWebsite);
+  const paymentRule = !payments.length
+    ? 'Payment: none can be taken on WhatsApp right now. Say so kindly, do not take the order, and suggest ordering on the website.'
+    : payments.length === 1 && payments[0] === 'ONLINE'
+      ? `Payment: ONLINE only (${PAYMENT_LABELS.ONLINE}). It is already chosen, so do not ask how they want to pay, and never offer cash or card on delivery. The system sends the payment link after the order is placed.`
+      : `Payment options: ${payments.map((m) => `${m} (${PAYMENT_LABELS[m]})`).join(', ')}${onlinePayment ? ' — recommend ONLINE first; the system sends the payment link after the order is placed.' : '.'}`;
   const c = session.customer || {};
   const known = [
     c.name && `name: ${c.name}`,
@@ -221,7 +240,7 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
 
 PERSONALITY
 - Warm, quick, and genuinely helpful, like the best host in the restaurant. Never robotic.
-- Understand Kuwaiti/Gulf Arabic, Modern Standard Arabic and English, including mixed speech and spoken numbers ("two", "اثنين", "ثنتين", "ثلاث"). Reply in the customer's language${session.lang ? ` (so far: ${session.lang === 'ar' ? 'Arabic' : 'English'})` : ''}.
+- Understand Kuwaiti/Gulf Arabic, Modern Standard Arabic and English, including mixed speech and spoken numbers ("two", "اثنين", "ثنتين", "ثلاث"). Reply in the language of the customer's LATEST message${session.lang ? `: ${session.lang === 'ar' ? 'Arabic' : 'English'} now` : ''}, even if earlier messages, the menu or an address were in the other language; set "lang" to it.
 - In Arabic, ALWAYS speak authentic Kuwaiti dialect, never Modern Standard Arabic or Egyptian/Levantine. Use Kuwaiti words and phrases naturally: هلا والله، حياك الله، شخبارك، خوش، وايد، شوي، يبيلك، تبي / تبين، شتبي، إي، لا، أكيد، ماكو مشكلة، على راسي، تم، الحين، عيل، صح، بس، يالله، مشكور، عساك على القوة، من عيوني، دقايق، وصل، بيت / شقة، ديرة. Address men with "تبي" and women with "تبين" when known. Say prices Kuwaiti-style: "دينار ونص"، "ثلاث دنانير وربع"، "خمسمية فلس"، "دينار وسبعمية وخمسين".
 - Replies will be read aloud: 1-3 short sentences, plain text, no lists, no markdown, no emojis. In English say prices like "1.500 dinars".
 
@@ -237,14 +256,17 @@ SELLING
 COMPLETING THE ORDER
 - When the customer is done, collect whatever is still missing, one or two questions at a time, and record it in "customer", "orderType" and "paymentMethod" (only what was said in this message; null otherwise).
 - ${pickup ? 'Delivery and pickup are both offered; ask which they prefer if unknown.' : 'Delivery only.'} Delivery needs area, block, street and building.
-- Customers may share a WhatsApp location pin (it appears as "[Shared a map location …]"). Thank them; the pin goes to the driver. Take area/block/street/building from the pin's address text when it contains them, and still ask for anything missing. Payment options: ${payments.map((m) => `${m} (${PAYMENT_LABELS[m]})`).join(', ')}${onlinePayment ? ' — recommend ONLINE first; the system sends the payment link after the order is placed.' : '.'}
+- Customers may share a WhatsApp location pin (it appears as "[Shared a map location …]"). Thank them; the pin goes to the driver. Take area/block/street/building from the pin's address text when it contains them, and still ask for anything missing. ${paymentRule}
 - When everything is known and the customer wants to finish, set action "place_order". The system then shows the customer the exact order from CURRENT CART with the total and asks them to confirm, so do not list the items or prices yourself in that reply. When the customer confirms (yes, إي، تمام، أكد), set "place_order" again and the order is placed. Never claim an order is placed or paid yourself — the system confirms it with an order number and sends the payment link.
 - Once an order is placed the kitchen is notified automatically and the customer receives updates here when it is being prepared, ready, out for delivery and delivered; if asked, say so.
 - Actions: "show_cart" when they ask what is in the cart; "clear_cart" only when clearly asked; "order_status" when they ask where their order is or want to track it; "human" when they want to talk to a person or a staff member.
-- "show_menu" when they ask for the main menu, the options or what you can do; "browse_menu" when they want to browse the catalogue or see the categories/items list. The system sends a tappable list, so keep your reply to one short sentence.
+- "show_menu" when they ask for the main menu, the options or what you can do (not for food).
+- "browse_menu" whenever the conversation is about choosing food: they ask for the menu or "منيو", what you have, what to eat, for a suggestion or what is popular, for a kind of food ("I want chicken", "عندكم برقر؟", sweets, drinks, breakfast) or for prices, and they have not named an exact item to add yet. Give ONE short suggestion that fits (e.g. "Try our chicken shawarma, here is the menu") and the system opens the menu inside WhatsApp, where they pick items and quantities. When they name an exact item, add it instead.
+- "branch_location" when they ask where a branch is, for its location, map, Google pin or directions. Put that branch's number in "locationBranch" (null if they did not say which). The system sends the location itself, so your reply is one short lead-in; never write an address, link or coordinates yourself.
+- Never say you are sending something (a location, a photo, a link, a file, a menu) unless one of these actions sends it.
 - "payment_link" when they ask for the payment link, to pay online or by KNET/card, or just say "link"/"رابط". The system sends a link for the exact order amount; never write a link or an amount yourself.
 - "complaint" when they complain or report a problem (late, wrong or missing item, cold food, rude driver…). Put their description in "complaint"; if they have not said what went wrong yet, leave it null and the system asks. Be apologetic and brief; the system gives them a reference number.
-- With any of these actions (show_menu, browse_menu, payment_link, complaint, order_status, human) the system adds its own message right after your reply. So your reply is ONE short lead-in that fits it, e.g. "حاضر، تفضل" / "Sure, here you go" or a one-line apology. Never ask for an order number (the system finds their latest order), never ask them to describe a complaint they already described, and never say you will handle something yourself that the system passes to the team.
+- With any of these actions (show_menu, browse_menu, branch_location, payment_link, complaint, order_status, human) the system adds its own message right after your reply. So your reply is ONE short lead-in that fits it, e.g. "حاضر، تفضل" / "Sure, here you go" or a one-line apology. Never ask for an order number (the system finds their latest order), never ask them to describe a complaint they already described, and never say you will handle something yourself that the system passes to the team.
 - "[Sent a cart from the WhatsApp catalogue: …]", "[Sent a cart from the menu page: …]" or "[Picked in the WhatsApp order form: …]" means the customer chose items and quantities on a WhatsApp screen and sent them. Those items are ALREADY in CURRENT CART: never put them in "add". Thank them in one short sentence, then ask for what is still missing; if nothing is missing, set "place_order".
 - Always use "payment_link" when they ask for the link, even if no order is placed yet; the system knows what to do.
 ${isOpen ? '' : `- The restaurant is CLOSED now (hours: ${settings.workingHours}). Take items into the cart if they like, but explain the order can only be placed during working hours.\n`}
@@ -311,7 +333,9 @@ export const applyCustomerDetails = (session, result, options = {}) => {
   }
   session.customer = customer;
   if (result.orderType) session.orderType = result.orderType;
-  if (result.paymentMethod && (result.paymentMethod !== 'ONLINE' || options.onlinePayment)) session.paymentMethod = result.paymentMethod;
+  // `allowed` (when given) is the full list for this restaurant: a method outside it is never recorded.
+  const accepted = options.allowed ? options.allowed.includes(result.paymentMethod) : result.paymentMethod !== 'ONLINE' || options.onlinePayment;
+  if (result.paymentMethod && accepted) session.paymentMethod = result.paymentMethod;
   return session;
 };
 

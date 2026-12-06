@@ -16,7 +16,7 @@ services:
       - key: DATA_DIR
         value: /var/data
       - key: MDAWRA_API_URL
-        value: https://mdawra-api.onrender.com/api
+        value: https://mudawwrah-website.onrender.com/api
       - key: MDAWRA_TENANT
         value: mdawra
       - key: WHATSAPP_TOKEN
@@ -33,11 +33,8 @@ services:
         sync: false
       - key: ADMIN_TOKEN
         generateValue: true
+      # The restaurant's website takes the payment on its own page (Tap); no gateway key is kept here.
       - key: PAYMENT_PROVIDER
-        value: myfatoorah
-      - key: MYFATOORAH_API_KEY
-        sync: false
-      - key: MYFATOORAH_BASE_URL
-        value: https://api.myfatoorah.com
+        value: website
       - key: KITCHEN_WHATSAPP_NUMBER
         sync: false

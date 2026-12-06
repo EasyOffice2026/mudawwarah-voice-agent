@@ -1,11 +1,18 @@
 import { config } from './config.js';
 
 /**
- * Payment links. `myfatoorah` is the real gateway (KNET, cards, Apple Pay in
- * Kuwait); `mock` hands out a link on this server that marks the invoice paid
- * when opened, for demos and tests. `none` means orders are cash/card on
- * delivery only.
+ * Payment links.
+ *
+ * `website` is how the restaurant is paid today: the order is placed through the restaurant's website, which
+ * answers with its own payment page for that order (Tap: KNET, cards, Apple Pay) and keeps the order from the
+ * kitchen until it is paid. This service holds no gateway key in that mode, and there is no falling back to cash.
+ *
+ * `myfatoorah` is a gateway called from here; `mock` hands out a link on this server that marks the invoice paid
+ * when opened, for demos and tests. `none` means orders are cash/card on delivery only.
  */
+
+/** True when the restaurant's website takes the payment (see above). */
+export const viaWebsite = () => config.payment.provider === 'website';
 
 const myfatoorahRequest = async (path, body) => {
   const { apiKey, baseUrl } = config.payment.myfatoorah;
@@ -62,7 +69,12 @@ const providers = { myfatoorah, mock };
 
 export const provider = () => providers[config.payment.provider] || null;
 
-export const isOnlinePaymentEnabled = () => {
+/**
+ * Whether a customer can pay online right now. Through the website that is the restaurant's own switch, read from
+ * its settings (`onlinePayment`), so it is only known once the settings are passed in.
+ */
+export const isOnlinePaymentEnabled = (settings) => {
+  if (viaWebsite()) return settings?.onlinePayment === 'true';
   if (config.payment.provider === 'myfatoorah') return Boolean(config.payment.myfatoorah.apiKey);
   return config.payment.provider === 'mock';
 };

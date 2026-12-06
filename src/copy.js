@@ -64,8 +64,11 @@ const dictionary = {
     changeBranchButton: 'Change branch',
     reviewButton: 'Review my order',
     branchClosed: (name, opens) => `Our ${name} branch is closed right now${opens ? ` and opens at ${opens}` : ''}. Please choose another branch or order for delivery.`,
+    // The list is only spelled out while it is short; 100+ areas would bury the message.
     areaNotCovered: (area, areas) =>
-      `Sorry, we do not deliver to ${area} yet. We deliver to: ${areas.join(', ')}. You can also pick up your order from one of our branches.`,
+      areas.length <= 12
+        ? `Sorry, we do not deliver to ${area} yet. We deliver to: ${areas.join(', ')}. You can also pick up your order from one of our branches.`
+        : `Sorry, we do not deliver to ${area} yet. If that is not the exact area name, send it again (e.g. "Jabriya" or "Sabah Al-Ahmad"). You can also pick up your order from one of our branches.`,
     zoneBranchClosed: (area, opens) =>
       `The branch that delivers to ${area} is closed right now${opens ? ` and opens at ${opens}` : ''}. You can order for later once it opens.`,
     menuPageBody: 'Browse the full menu with photos, add everything you want with + / −, then press "Send order". Your order comes straight back to this chat.',
@@ -94,6 +97,9 @@ const dictionary = {
     paymentReceived: (number) => `Payment received for order ${number} — thank you! The kitchen is starting on it now.`,
     paymentFailed: (number) => `The payment for order ${number} did not go through. You can try the link again, or reply "cash" to pay on delivery.`,
     paymentLinkUnavailable: 'The payment link is not available right now, so the order was placed as cash on delivery.',
+    paymentPageDown: 'The payment page could not be opened just now, so the order was not placed and nothing was charged. Please send "confirm" again in a moment.',
+    unpaidCancelled: (number) => `Order ${number} was not paid, so it was cancelled and nothing was charged. Send me your order again whenever you are ready.`,
+    noPaymentNow: 'We cannot take payment on WhatsApp right now, so I cannot place the order here. Please order on our website, or try again a little later.',
     orderFailed: 'Something went wrong placing your order. Nothing was charged — please try again in a moment.',
     status: {
       CONFIRMED: (n) => `Order ${n} is confirmed by the kitchen.`,
@@ -190,7 +196,10 @@ const dictionary = {
     changeBranchButton: 'غيّر الفرع',
     reviewButton: 'راجع طلبي',
     branchClosed: (name, opens) => `فرع ${name} مسكّر الحين${opens ? ` ويفتح الساعة ${opens}` : ''}. اختر فرع ثاني أو اطلب توصيل.`,
-    areaNotCovered: (area, areas) => `نعتذر، ما نوصل لـ ${area} للحين. نوصل لـ: ${areas.join('، ')}. وتقدر تستلم طلبك من أحد فروعنا.`,
+    areaNotCovered: (area, areas) =>
+      areas.length <= 12
+        ? `نعتذر، ما نوصل لـ ${area} للحين. نوصل لـ: ${areas.join('، ')}. وتقدر تستلم طلبك من أحد فروعنا.`
+        : `نعتذر، ما نوصل لـ ${area} للحين. إذا مو هذا اسم المنطقة بالضبط، أرسله مرة ثانية (مثلاً "الجابرية" أو "صباح الأحمد"). وتقدر تستلم طلبك من أحد فروعنا.`,
     zoneBranchClosed: (area, opens) => `الفرع اللي يوصل لـ ${area} مسكّر الحين${opens ? ` ويفتح الساعة ${opens}` : ''}. تقدر تطلب أول ما يفتح.`,
     menuPageBody: 'تصفح المنيو كامل بالصور، أضف كل اللي تبيه بـ + / −، وبعدين اضغط "أرسل الطلب". طلبك يوصل لهالمحادثة على طول.',
     menuPageButton: 'افتح المنيو',
@@ -216,6 +225,9 @@ const dictionary = {
     paymentReceived: (number) => `تم استلام الدفع للطلب ${number} — شكراً لك! المطبخ بدأ التجهيز.`,
     paymentFailed: (number) => `ما تم الدفع للطلب ${number}. تقدر تجرب الرابط مرة ثانية، أو رد "كاش" للدفع عند الاستلام.`,
     paymentLinkUnavailable: 'رابط الدفع غير متاح حالياً، فتم تسجيل الطلب دفع عند الاستلام.',
+    paymentPageDown: 'ما قدرنا نفتح صفحة الدفع الحين، فما تم تسجيل الطلب وما انخصم شي. أرسل "تأكيد" مرة ثانية بعد شوي.',
+    unpaidCancelled: (number) => `ما تم الدفع للطلب ${number}، فتم إلغاؤه وما انخصم شي. أرسل لي طلبك مرة ثانية متى ما تبي.`,
+    noPaymentNow: 'ما نقدر نستلم الدفع عن طريق واتساب حالياً، فما أقدر أسجل الطلب هنا. تقدر تطلب من موقعنا، أو جرّب بعد شوي.',
     orderFailed: 'صار خطأ أثناء تسجيل الطلب. ما تم خصم شي — جرّب مرة ثانية بعد قليل.',
     status: {
       CONFIRMED: (n) => `المطبخ أكد الطلب ${n}.`,

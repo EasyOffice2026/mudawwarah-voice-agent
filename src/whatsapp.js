@@ -140,6 +140,10 @@ export const chatLink = async () => {
 };
 
 /** Sends a publicly reachable image (JPEG/PNG, max 5 MB) by link. */
+/** A map pin: WhatsApp shows the name and address and opens it in the phone's maps app. */
+export const sendLocation = (to, { lat, lng, name, address }) =>
+  send({ to, type: 'location', location: { latitude: lat, longitude: lng, name: truncate(name || '', 1000), address: truncate(address || '', 1000) } });
+
 export const sendImage = (to, link, caption) => send({ to, type: 'image', image: { link, caption: truncate(caption || '', 1024) } });
 
 export const markAsRead = async (messageId) => {

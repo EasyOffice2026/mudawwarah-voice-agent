@@ -10,6 +10,7 @@ import { isCatalogEnabled, productListGroups, cartFromOrder } from './catalog.js
 import { getBranches, getZones, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName } from './branches.js';
 import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js';
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
+import { branchPin, mapsSearchUrl } from './branchLocations.js';
 import {
   RESPONSE_SCHEMA,
   money,
@@ -17,6 +18,7 @@ import {
   priceCart,
   describeCart,
   missingForOrder,
+  allowedPaymentMethods,
   systemPrompt,
   applyCartChanges,
   applyCustomerDetails,
@@ -30,8 +32,30 @@ const detectLang = (text, fallback) => (/[\u0600-\u06FF]/.test(text || '') ? 'ar
 
 const composeAddress = (c) => [c.area && `Area ${c.area}`, c.block && `Block ${c.block}`, c.street && `Street ${c.street}`, c.building && `Building ${c.building}`].filter(Boolean).join(', ');
 
-/** Mdawra's payment enum has no ONLINE value; a payment link in Kuwait is KNET. */
-const mdawraPaymentMethod = (method) => (method === 'ONLINE' ? 'KNET' : method || 'CASH');
+/**
+ * Mdawra's payment enum has no ONLINE value. A payment link in Kuwait is KNET, unless the restaurant has KNET
+ * switched off: then its first online method, because the website refuses a method the restaurant does not take.
+ */
+const ONLINE_METHODS = ['KNET', 'CARD', 'APPLE_PAY'];
+const mdawraPaymentMethod = (method, settings = {}) => {
+  if (method !== 'ONLINE') return method || 'CASH';
+  if (!payment.viaWebsite()) return 'KNET';
+  const configured = String(settings.paymentMethods || '').split(',').map((m) => m.trim().toUpperCase());
+  return ONLINE_METHODS.find((m) => configured.includes(m)) || 'KNET';
+};
+
+/** The ways to pay this restaurant offers on WhatsApp right now. */
+const paymentChoices = (settings) => allowedPaymentMethods(settings, payment.isOnlinePaymentEnabled(settings), payment.viaWebsite());
+
+/**
+ * Keeps the session's payment method to one the restaurant takes: a method it does not take is dropped (the
+ * customer is asked again), and when there is only one way to pay it is chosen without asking.
+ */
+const settlePaymentMethod = (session, settings) => {
+  const allowed = paymentChoices(settings);
+  if (session.paymentMethod && !allowed.includes(session.paymentMethod)) session.paymentMethod = null;
+  if (!session.paymentMethod && allowed.length === 1) [session.paymentMethod] = allowed;
+};
 
 /** Everything an order decision needs from the website, loaded together (each piece is cached). */
 const loadStore = async () => {
@@ -50,6 +74,8 @@ const deliveryZone = (session, zones) =>
 const orderBlocker = (session, settings, catalogue, branches = [], zones = []) => {
   const copy = t(session.lang);
   if (settings.isOpen === 'false') return copy.closed(settings.workingHours);
+  if (!paymentChoices(settings).length) return copy.noPaymentNow;
+  settlePaymentMethod(session, settings);
   // An area outside every zone gets a clear "not yet" (and the list), rather than "I still need an area".
   if (session.orderType === 'DELIVERY' && zones.length && session.customer?.area && !deliveryZone(session, zones)) {
     return copy.areaNotCovered(session.customer.area, zones.map((z) => zoneName(z, session.lang)));
@@ -135,12 +161,16 @@ export const placeOrder = async (session, settings, catalogue, branches = [], zo
       deliveryLat: orderType === 'DELIVERY' && session.location ? session.location.lat : undefined,
       deliveryLng: orderType === 'DELIVERY' && session.location ? session.location.lng : undefined,
       pickupLocationId: branch ? branch.id : undefined,
-      paymentMethod: mdawraPaymentMethod(session.paymentMethod),
+      paymentMethod: mdawraPaymentMethod(session.paymentMethod, settings),
+      // The language of the website's payment page.
+      lang: session.lang === 'ar' ? 'ar' : 'en',
       channel: 'WHATSAPP',
       items: session.cart.map((line) => ({ menuItemId: line.menuItemId, quantity: line.quantity, optionIds: line.optionIds })),
     });
   } catch (error) {
     console.error('[flow] order creation failed', error.message);
+    // 502: the website could not open its payment page, and cancelled the order it had just made.
+    if (error.status === 502 && payment.viaWebsite()) return copy.paymentPageDown;
     return error.status === 409 || error.status === 422 ? error.message : copy.orderFailed;
   }
 
@@ -151,6 +181,22 @@ export const placeOrder = async (session, settings, catalogue, branches = [], zo
   let paymentReference = null;
   let paymentUrl = null;
   let reply;
+  if (payment.viaWebsite()) {
+    // The website decided: with a payment page for this order it waits, unseen by the kitchen, until it is paid.
+    // Without one it was placed to be paid on delivery, and the kitchen already has it.
+    const kitchenText = orders.orderSummaryForKitchen(order, c, session.location);
+    const pickupBranch = branch ? branchName(branch, session.lang) : null;
+    if (order.paymentUrl) {
+      orders.track({ order, phone: session.phone, lang: session.lang, paymentMethod: 'ONLINE', paymentUrl: order.paymentUrl, pickupBranch, paidThroughWebsite: true, kitchenText });
+      reply = copy.payNow(order.orderNumber, order.total, order.paymentUrl, items);
+    } else {
+      orders.track({ order, phone: session.phone, lang: session.lang, paymentMethod: paymentMethod === 'ONLINE' ? 'CARD' : paymentMethod, pickupBranch });
+      await orders.notifyKitchen(kitchenText);
+      reply = copy.orderPlaced(order.orderNumber, order.total, items);
+    }
+    sessions.resetOrder(session);
+    return reply;
+  }
   if (paymentMethod === 'ONLINE' && payment.isOnlinePaymentEnabled()) {
     try {
       const link = await payment.createPaymentLink({ order, phone: session.phone, lang: session.lang });
@@ -333,10 +379,17 @@ const itemsMenu = async (lang, categoryId, page) => {
  */
 const paymentLinkReply = async (session) => {
   const copy = t(session.lang);
-  if (!payment.isOnlinePaymentEnabled()) return copy.onlinePaymentOff;
-  const entry = orders
-    .forPhone(session.phone)
-    .find((o) => !['DELIVERED', 'CANCELLED'].includes(o.status) && (o.paymentMethod !== 'ONLINE' || !o.paid));
+  if (payment.viaWebsite()) {
+    // The website made the link together with the order, so the same link is sent again. An order placed to be
+    // paid on delivery cannot be switched: its payment page would have to come from the website.
+    if (!payment.isOnlinePaymentEnabled(await mdawra.getSettings())) return copy.onlinePaymentOff;
+    const waiting = orders.forPhone(session.phone).find((o) => o.paidThroughWebsite && !o.paid && o.paymentUrl && !['DELIVERED', 'CANCELLED'].includes(o.status));
+    if (waiting) return copy.payNow(waiting.orderNumber, waiting.total, waiting.paymentUrl);
+  }
+  if (!payment.viaWebsite() && !payment.isOnlinePaymentEnabled()) return copy.onlinePaymentOff;
+  const entry = payment.viaWebsite()
+    ? null
+    : orders.forPhone(session.phone).find((o) => !['DELIVERED', 'CANCELLED'].includes(o.status) && (o.paymentMethod !== 'ONLINE' || !o.paid));
   if (entry) {
     if (!entry.paymentUrl || entry.paymentMethod !== 'ONLINE') {
       const link = await payment.createPaymentLink({
@@ -405,13 +458,22 @@ export const runAgent = async (session, text) => {
   if (!isOpenAiConfigured()) return copy.aiUnavailable;
   const { categories, settings, branches, zones } = await loadStore();
   const catalogue = buildCatalogue(categories);
-  const onlinePayment = payment.isOnlinePaymentEnabled();
+  const onlinePayment = payment.isOnlinePaymentEnabled(settings);
+  const viaWebsite = payment.viaWebsite();
+  // Before the model reads the order so far: with one way to pay there is nothing to ask the customer.
+  settlePaymentMethod(session, settings);
+
+  // The language of this message decides the reply, every time: carrying the last one over made an English
+  // customer get Arabic after an Arabic address. System notes ("[Picked in the WhatsApp order form: …]") and
+  // messages without letters (a number, an emoji) keep the current language.
+  const ownLang = !/^\s*\[/.test(text || '') && /[؀-ۿa-z]/i.test(text || '');
+  if (ownLang) session.lang = detectLang(text, session.lang);
 
   sessions.remember(session, 'user', text);
   let result;
   try {
     result = await openai.completeJson({
-      system: systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantName || RESTAURANT_NAME, onlinePayment, branches, branchStatus, zones }),
+      system: systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones }),
       messages: session.history.map((h) => ({ role: h.role, content: h.content })),
       schema: RESPONSE_SCHEMA,
       schemaName: 'sales_turn',
@@ -421,12 +483,12 @@ export const runAgent = async (session, text) => {
     return copy.aiUnavailable;
   }
 
-  if (result.lang === 'ar' || result.lang === 'en') session.lang = result.lang;
+  if (!ownLang && (result.lang === 'ar' || result.lang === 'en')) session.lang = result.lang;
   const before = orderSnapshot(session);
   const detailsBefore = JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]);
   const { cart, missingOptions } = applyCartChanges(session.cart, result, catalogue);
   session.cart = cart;
-  applyCustomerDetails(session, result, { onlinePayment });
+  applyCustomerDetails(session, result, { onlinePayment, allowed: paymentChoices(settings) });
   applyBranchChoice(session, result, branches);
   if (orderSnapshot(session) !== before) session.awaitingConfirmation = false;
   // This message gave the last missing detail: show the summary with Confirm / Change rather than letting the
@@ -444,6 +506,7 @@ export const runAgent = async (session, text) => {
   let productLists = null;
   let flow = null;
   let cta = null;
+  let locations = null;
   /** Adds a reply that may carry buttons, a list, catalogue messages or the order form alongside its text. */
   const attach = (extra) => {
     if (!extra) return;
@@ -466,6 +529,20 @@ export const runAgent = async (session, text) => {
     case 'payment_link':
       attach(await paymentLinkReply(session));
       break;
+    case 'branch_location': {
+      // The asked branch, or every branch when they did not say which.
+      const chosen = Number.isInteger(result.locationBranch) ? branches[result.locationBranch - 1] : null;
+      const shown = chosen ? [chosen] : branches;
+      const ar = session.lang === 'ar';
+      const address = (b) => (ar ? b.addressAr || b.addressEn : b.addressEn || b.addressAr) || '';
+      // A fixed lead-in: the model's own line tended to repeat the address the system adds below.
+      parts[0] = ar ? 'حاضر، هذا موقع الفرع:' : 'Sure, here is the location:';
+      locations = shown.filter(branchPin).map((b) => ({ ...branchPin(b), name: branchName(b, session.lang), address: address(b) }));
+      // A branch without a pin yet: its address with a Google Maps link, never a promise of a pin.
+      const unpinned = shown.filter((b) => !branchPin(b)).map((b) => `${branchName(b, session.lang)}: ${address(b)}\n${mapsSearchUrl(b)}`);
+      if (unpinned.length) parts.push(unpinned.join('\n\n'));
+      break;
+    }
     case 'complaint':
       if (result.complaint?.trim()) {
         // Already described: a fixed apology, not the model's words (it tended to ask "what exactly?" anyway).
@@ -512,7 +589,7 @@ export const runAgent = async (session, text) => {
   // Remember what the customer actually saw, so the model does not build on a line that was replaced.
   sessions.remember(session, 'assistant', parts[0] === result.reply ? result.reply : reply);
   sessions.save(session);
-  return { text: reply, buttons, list, productLists, flow, cta, photos: photosFor(result.photos, catalogue, session.lang) };
+  return { text: reply, buttons, list, productLists, flow, cta, locations, photos: photosFor(result.photos, catalogue, session.lang) };
 };
 
 /** Confirm / Change buttons under the order review; confirming places the order without asking the model. */
@@ -702,7 +779,7 @@ export const handleInbound = async ({ phone, waName, text, replyId, audioId, mim
 
 /** Sends a reply: photos first, then the text (with a list or buttons when given), then an optional voice note. */
 const finish = async (session, reply, voice) => {
-  const { text: rawText, buttons, list, photos, productLists, flow, cta } = typeof reply === 'string' ? { text: reply } : reply;
+  const { text: rawText, buttons, list, photos, productLists, flow, cta, locations } = typeof reply === 'string' ? { text: reply } : reply;
   const text = rawText || (list ? t(session.lang).menuPrompt : '');
   sessions.save(session);
   // One line per reply (kind and menu options, never the text) so what a customer was shown can be checked.
@@ -717,7 +794,7 @@ const finish = async (session, reply, voice) => {
       : buttons?.length
         ? `buttons [${buttons.map((b) => b.title).join(' | ')}]`
         : 'text';
-  console.log(`[reply] ${new Date().toISOString()} …${String(session.phone).slice(-4)} ${photos?.length ? `${photos.length} photo(s) + ` : ''}${kind}`);
+  console.log(`[reply] ${new Date().toISOString()} …${String(session.phone).slice(-4)} ${photos?.length ? `${photos.length} photo(s) + ` : ''}${kind}${locations?.length ? ` + ${locations.length} pin(s)` : ''}`);
   for (const photo of photos || []) {
     try {
       await wa.sendImage(session.phone, photo.url, photo.caption);
@@ -775,6 +852,13 @@ ${cta.url}`);
   } else {
     await wa.sendText(session.phone, text);
     if (buttons?.length) await wa.sendButtons(session.phone, t(session.lang).confirmPrompt, buttons);
+  }
+  for (const location of locations || []) {
+    try {
+      await wa.sendLocation(session.phone, location);
+    } catch (error) {
+      console.error('[flow] location pin failed', location.name, error.message);
+    }
   }
   if (voice && config.openai.voiceReplies) {
     try {

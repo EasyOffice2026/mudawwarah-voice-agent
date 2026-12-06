@@ -57,3 +57,20 @@ test('areas match zones loosely: case, "Al-" and Arabic letter forms do not matt
   assert.equal(matchZone('Salmiya', zones), null);
   assert.equal(matchZone('', zones), null);
 });
+
+test('an area with a block or "city" still matches, preferring the longest name; short names only match exactly', () => {
+  const zones = [
+    { id: 'salem', nameEn: 'Sabah Al-Salem', nameAr: 'صباح السالم' },
+    { id: 'ali', nameEn: 'Ali Sabah Al-Salem', nameAr: 'علي صباح السالم' },
+    { id: 'ahmad', nameEn: 'Sabah Al-Ahmad', nameAr: 'صباح الأحمد' },
+    { id: 'rai', nameEn: 'Al-Rai', nameAr: 'الري' },
+    { id: 'qurain', nameEn: 'Qurain', nameAr: 'القرين' },
+  ];
+  assert.equal(matchZone('Sabah Al Ahmad block A', zones).id, 'ahmad');
+  assert.equal(matchZone('مدينة صباح الأحمد قطعة B', zones).id, 'ahmad');
+  assert.equal(matchZone('علي صباح السالم ق 3', zones).id, 'ali');
+  assert.equal(matchZone('صباح السالم ق 3', zones).id, 'salem');
+  assert.equal(matchZone('Qurain block 2', zones).id, 'qurain');
+  assert.equal(matchZone('الري', zones).id, 'rai');
+  assert.equal(matchZone('البيري', zones), null, '"ري" is too short to match inside other words');
+});

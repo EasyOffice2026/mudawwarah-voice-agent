@@ -7,6 +7,38 @@ const fail = async (response, what) => {
   throw new Error(body?.error?.message || `${what} failed with status ${response.status}`);
 };
 
+/**
+ * Whether OpenAI actually accepts the key: { ok, error }. A key that is set but revoked made every customer
+ * message fall back to "assistant offline" while /health still said openai: true. Listing models costs nothing,
+ * so this asks OpenAI itself. The answer is kept for 5 minutes (1 minute after a failure, so a replaced key
+ * shows as fixed soon), so a busy health check does not call OpenAI each time.
+ */
+let keyCheck = null;
+export const checkKey = async ({ now = Date.now() } = {}) => {
+  if (keyCheck && now - keyCheck.at < (keyCheck.result.ok ? 5 * 60_000 : 60_000)) return keyCheck.result;
+  let result;
+  if (!config.openai.apiKey) result = { ok: false, error: 'OPENAI_API_KEY is not set' };
+  else {
+    try {
+      const response = await fetch(`${config.openai.baseUrl}/models`, { headers: headers(), signal: AbortSignal.timeout(10_000) });
+      if (response.ok) result = { ok: true };
+      else {
+        const body = await response.json().catch(() => ({}));
+        // OpenAI quotes the key (masked, last characters shown); /health is public, so it is left out.
+        const reason = String(body?.error?.message || `OpenAI answered ${response.status}`).replace(/sk-[\w*-]+/g, 'the key');
+        result = { ok: false, error: reason };
+      }
+    } catch (error) {
+      result = { ok: false, error: `OpenAI unreachable: ${error.message}` };
+    }
+  }
+  keyCheck = { at: now, result };
+  return result;
+};
+export const resetKeyCheck = () => {
+  keyCheck = null;
+};
+
 const EXTENSIONS = {
   'audio/ogg': 'ogg',
   'audio/opus': 'ogg',

@@ -12,7 +12,7 @@ It runs next to the existing Mdawra ordering platform and talks to it only throu
 | Selling | The agent (OpenAI, strict JSON output) answers from the live catalogue: describes items, states prices, suggests one relevant extra, asks for required options (size, sauce…). It can only reference catalogue numbers/option codes, and every item, option and price is validated server-side. Asked for pictures, it sends up to three menu photos captioned with name and price. Repeating an item updates its quantity instead of adding a duplicate. |
 | Order details | Name, delivery/pickup, Kuwait address (area, block, street, building), payment method — collected conversationally, one or two questions at a time. A WhatsApp location pin is accepted: it is sent to Mdawra as `deliveryLat`/`deliveryLng` and to the kitchen as a Google Maps link. Stickers and files get a short "text, voice or location" reply. |
 | Finalise | The system shows the exact order from the real cart (items, delivery fee, address, payment) with **Confirm order** / **Change something** buttons. Only a confirmation (button or "yes") creates it through the Mdawra API (`channel: WHATSAPP`); any change after the review triggers a new review. |
-| Payment | For online payment a MyFatoorah (KNET / cards / Apple Pay) link is sent. The callback is re-verified with the gateway before the order is marked paid. Cash and card-on-delivery are also supported. |
+| Payment | With `PAYMENT_PROVIDER=website` (how the restaurant is paid today) the order is placed through the website, which answers with its own payment page for that order (Tap: KNET / cards / Apple Pay). That link is sent in the chat; the website keeps the order from the kitchen until it is paid, and so does this service. Only the ways to pay the restaurant has switched on are offered, and nothing falls back to cash. A MyFatoorah link made here (`myfatoorah`) and cash / card on delivery are also supported. |
 | Kitchen | The order appears in the Mdawra admin orders panel as usual; optionally a summary is also sent to `KITCHEN_WHATSAPP_NUMBER`. |
 | Status updates | The service polls the order status; the customer is told when the kitchen confirms, when it is being prepared, when it is ready / on its way and when delivered. |
 | Receipt | On delivery (or ready-for-pickup) the customer gets Yes/No buttons to confirm receipt; a "not received" answer alerts the kitchen immediately. |
@@ -35,10 +35,10 @@ npm test
 
 | Variable | Purpose |
 | --- | --- |
-| `MDAWRA_API_URL`, `MDAWRA_TENANT` | The Mdawra backend and tenant slug (`https://mdawra-api.onrender.com/api`, `mdawra`). |
+| `MDAWRA_API_URL`, `MDAWRA_TENANT` | The Mdawra backend and tenant slug (`https://mudawwrah-website.onrender.com/api`, `mdawra`). |
 | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | Meta WhatsApp Cloud API. Point the app's webhook at `https://<host>/webhook` and subscribe to `messages`. |
 | `OPENAI_API_KEY` | Transcription, sales agent and TTS. `CHAT_MODEL`, `TRANSCRIBE_MODEL`, `TTS_MODEL`, `TTS_VOICE`, `VOICE_REPLIES` tune it. |
-| `PAYMENT_PROVIDER` | `myfatoorah` (needs `MYFATOORAH_API_KEY`, `MYFATOORAH_BASE_URL` — use `https://api.myfatoorah.com` in production), `mock` for demos, or `none`. |
+| `PAYMENT_PROVIDER` | `website`: the restaurant's website takes the payment on its own page (Tap); no gateway key is kept here. Or `myfatoorah` (needs `MYFATOORAH_API_KEY`, `MYFATOORAH_BASE_URL` — use `https://api.myfatoorah.com` in production), `mock` for demos, or `none`. |
 | `PUBLIC_URL` | Public base URL of this service; payment callbacks return to `PUBLIC_URL/payments/callback`. |
 | `KITCHEN_WHATSAPP_NUMBER` | Optional WhatsApp number that receives new orders, payment confirmations, problems and feedback. |
 | `ORDER_POLL_SECONDS` | How often order status is checked (default 30). |
@@ -58,7 +58,7 @@ src/
   flow.js      One inbound message → transcription → agent → order / after-sales
   agent.js     Catalogue, strict response schema, prompt, cart/detail validation
   orders.js    Tracked orders, kitchen alerts, status polling, receipt & feedback
-  payment.js   MyFatoorah + mock payment links
+  payment.js   Payment links: the website's own page, MyFatoorah, or a mock
   mdawra.js    Mdawra API client
   openai.js    Transcription / chat completions / TTS
   whatsapp.js  Meta Graph API client + webhook helpers

@@ -6,6 +6,7 @@ const { mockFetch, sentTexts, sentMessages, menu, settings } = await import('./h
 const { app } = await import('../src/app.js');
 const orders = await import('../src/orders.js');
 const wa = await import('../src/whatsapp.js');
+const openai = await import('../src/openai.js');
 
 let server;
 let base;
@@ -23,7 +24,9 @@ after(() => server.close());
 
 beforeEach(() => {
   orders.clearAll();
+  openai.resetKeyCheck();
   const mocked = mockFetch({
+    'GET /models': () => ({ json: { data: [] } }),
     'GET /categories': () => ({ json: menu }),
     'GET /settings': () => ({ json: settings }),
     'POST /12345/messages': () => ({ json: {} }),
@@ -42,6 +45,18 @@ const webhookBody = (message) =>
 test('health reports what is configured', async () => {
   const res = await fetch(`${base}/health`);
   assert.deepEqual(await res.json(), { ok: true, whatsapp: true, openai: true, payment: 'mock', tenant: 'mdawra' });
+});
+
+test("health says openai: false, with OpenAI's reason, when the key is set but refused", async () => {
+  const mockedFetch = globalThis.fetch;
+  globalThis.fetch = (url, init) =>
+    String(url).endsWith('/models')
+      ? Promise.resolve(new Response(JSON.stringify({ error: { message: 'Incorrect API key provided' } }), { status: 401 }))
+      : mockedFetch(url, init);
+  const body = await (await fetch(`${base}/health`)).json();
+  assert.equal(body.ok, true, 'the server itself is up');
+  assert.equal(body.openai, false);
+  assert.equal(body.openaiError, 'Incorrect API key provided');
 });
 
 test('the catalogue feed lists every menu item with photo and KWD price, CSV-escaped', async () => {
