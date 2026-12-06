@@ -18,6 +18,7 @@ const turn = (lang, reply, extra = {}) => ({
   remove: [],
   photos: [],
   pickupBranch: null,
+  locationBranch: null,
   customer: { name: null, area: null, block: null, street: null, building: null, notes: null },
   orderType: null,
   paymentMethod: null,
@@ -109,7 +110,22 @@ test('an Arabic voice note stays Arabic even when the transcriber labels it Engl
   modelTurns.push(turn('ar', 'هلا والله! شاورما دجاج بثوم ولا بطحينة؟'));
   await handleInbound({ phone: PHONE, audioId: 'media-1', mimeType: 'audio/ogg' });
   assert.equal(sessions.get(PHONE).lang, 'ar');
-  assert.match(prompts[0].messages[0].content, /so far: Arabic/);
+  assert.match(prompts[0].messages[0].content, /Arabic now/);
+});
+
+test('an English message after Arabic is answered in English, even when the model says Arabic', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'ar' });
+  modelTurns.push(turn('ar', 'Sure, here is the menu'));
+  await handleInbound({ phone: PHONE, text: 'Give me google pin' });
+  assert.equal(sessions.get(PHONE).lang, 'en');
+  assert.match(prompts[0].messages[0].content, /English now/);
+});
+
+test('an order-form note keeps the language the customer was using', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'ar' });
+  modelTurns.push(turn('ar', 'تم'));
+  await handleInbound({ phone: PHONE, text: '[Picked in the WhatsApp order form: 1 x Chicken Shawarma]' });
+  assert.equal(sessions.get(PHONE).lang, 'ar');
 });
 
 test('with voice replies off, a voice note is understood but answered with text only', async () => {
@@ -475,6 +491,33 @@ test('"Pickup branches" lists every branch with open/closed, hours and prep time
     ['branch:b-jahra', 'Al Jahra', 'مفتوح الحين · 24 ساعة · جاهز خلال ~25 دقيقة'],
     ['branch:b-ardiya', 'العارضية', 'مسكّر الحين · جاهز خلال ~30 دقيقة'],
   ]);
+});
+
+test('asked for a branch location without a pin yet: its address and a Google Maps link, and the order is untouched', async () => {
+  branches = [JAHRA, ARDIYA];
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  modelTurns.push(turn('en', 'Here is the Jahra branch', { action: 'branch_location', locationBranch: 1 }));
+  await handleInbound({ phone: PHONE, text: 'Where is your Jahra branch?' });
+  const reply = sentTexts(calls).at(-1).text;
+  assert.match(reply, /Al Jahra: Block 3, Street 10\nhttps:\/\/www\.google\.com\/maps\/search\/\?api=1&query=Block%203%2C%20Al%20Jahra%2C%20Kuwait/);
+  assert.equal(sessions.get(PHONE).orderType, null, 'asking where a branch is does not make the order pickup');
+  assert.equal(sentMessages(calls).filter((m) => m.type === 'location').length, 0);
+});
+
+test('a branch with a pin is sent as a WhatsApp location message', async () => {
+  const { BRANCH_PINS } = await import('../src/branchLocations.js');
+  BRANCH_PINS['al jahra'] = { lat: 29.33, lng: 47.66 };
+  try {
+    branches = [JAHRA, ARDIYA];
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+    modelTurns.push(turn('en', 'Here you go', { action: 'branch_location', locationBranch: 1 }));
+    await handleInbound({ phone: PHONE, text: 'Send me the Jahra location' });
+    const pin = sentMessages(calls).find((m) => m.type === 'location');
+    assert.deepEqual(pin.body.location, { latitude: 29.33, longitude: 47.66, name: 'Al Jahra', address: 'Block 3, Street 10' });
+    assert.doesNotMatch(sentTexts(calls).at(-1).text, /google\.com\/maps/);
+  } finally {
+    delete BRANCH_PINS['al jahra'];
+  }
 });
 
 test('tapping a branch makes the order pickup from it; review, order payload, kitchen and "ready" message all name it', async () => {

@@ -10,6 +10,7 @@ import { isCatalogEnabled, productListGroups, cartFromOrder } from './catalog.js
 import { getBranches, getZones, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName } from './branches.js';
 import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js';
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
+import { branchPin, mapsSearchUrl } from './branchLocations.js';
 import {
   RESPONSE_SCHEMA,
   money,
@@ -462,6 +463,12 @@ export const runAgent = async (session, text) => {
   // Before the model reads the order so far: with one way to pay there is nothing to ask the customer.
   settlePaymentMethod(session, settings);
 
+  // The language of this message decides the reply, every time: carrying the last one over made an English
+  // customer get Arabic after an Arabic address. System notes ("[Picked in the WhatsApp order form: …]") and
+  // messages without letters (a number, an emoji) keep the current language.
+  const ownLang = !/^\s*\[/.test(text || '') && /[؀-ۿa-z]/i.test(text || '');
+  if (ownLang) session.lang = detectLang(text, session.lang);
+
   sessions.remember(session, 'user', text);
   let result;
   try {
@@ -476,7 +483,7 @@ export const runAgent = async (session, text) => {
     return copy.aiUnavailable;
   }
 
-  if (result.lang === 'ar' || result.lang === 'en') session.lang = result.lang;
+  if (!ownLang && (result.lang === 'ar' || result.lang === 'en')) session.lang = result.lang;
   const before = orderSnapshot(session);
   const detailsBefore = JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]);
   const { cart, missingOptions } = applyCartChanges(session.cart, result, catalogue);
@@ -499,6 +506,7 @@ export const runAgent = async (session, text) => {
   let productLists = null;
   let flow = null;
   let cta = null;
+  let locations = null;
   /** Adds a reply that may carry buttons, a list, catalogue messages or the order form alongside its text. */
   const attach = (extra) => {
     if (!extra) return;
@@ -521,6 +529,20 @@ export const runAgent = async (session, text) => {
     case 'payment_link':
       attach(await paymentLinkReply(session));
       break;
+    case 'branch_location': {
+      // The asked branch, or every branch when they did not say which.
+      const chosen = Number.isInteger(result.locationBranch) ? branches[result.locationBranch - 1] : null;
+      const shown = chosen ? [chosen] : branches;
+      const ar = session.lang === 'ar';
+      const address = (b) => (ar ? b.addressAr || b.addressEn : b.addressEn || b.addressAr) || '';
+      // A fixed lead-in: the model's own line tended to repeat the address the system adds below.
+      parts[0] = ar ? 'حاضر، هذا موقع الفرع:' : 'Sure, here is the location:';
+      locations = shown.filter(branchPin).map((b) => ({ ...branchPin(b), name: branchName(b, session.lang), address: address(b) }));
+      // A branch without a pin yet: its address with a Google Maps link, never a promise of a pin.
+      const unpinned = shown.filter((b) => !branchPin(b)).map((b) => `${branchName(b, session.lang)}: ${address(b)}\n${mapsSearchUrl(b)}`);
+      if (unpinned.length) parts.push(unpinned.join('\n\n'));
+      break;
+    }
     case 'complaint':
       if (result.complaint?.trim()) {
         // Already described: a fixed apology, not the model's words (it tended to ask "what exactly?" anyway).
@@ -567,7 +589,7 @@ export const runAgent = async (session, text) => {
   // Remember what the customer actually saw, so the model does not build on a line that was replaced.
   sessions.remember(session, 'assistant', parts[0] === result.reply ? result.reply : reply);
   sessions.save(session);
-  return { text: reply, buttons, list, productLists, flow, cta, photos: photosFor(result.photos, catalogue, session.lang) };
+  return { text: reply, buttons, list, productLists, flow, cta, locations, photos: photosFor(result.photos, catalogue, session.lang) };
 };
 
 /** Confirm / Change buttons under the order review; confirming places the order without asking the model. */
@@ -757,7 +779,7 @@ export const handleInbound = async ({ phone, waName, text, replyId, audioId, mim
 
 /** Sends a reply: photos first, then the text (with a list or buttons when given), then an optional voice note. */
 const finish = async (session, reply, voice) => {
-  const { text: rawText, buttons, list, photos, productLists, flow, cta } = typeof reply === 'string' ? { text: reply } : reply;
+  const { text: rawText, buttons, list, photos, productLists, flow, cta, locations } = typeof reply === 'string' ? { text: reply } : reply;
   const text = rawText || (list ? t(session.lang).menuPrompt : '');
   sessions.save(session);
   // One line per reply (kind and menu options, never the text) so what a customer was shown can be checked.
@@ -772,7 +794,7 @@ const finish = async (session, reply, voice) => {
       : buttons?.length
         ? `buttons [${buttons.map((b) => b.title).join(' | ')}]`
         : 'text';
-  console.log(`[reply] ${new Date().toISOString()} …${String(session.phone).slice(-4)} ${photos?.length ? `${photos.length} photo(s) + ` : ''}${kind}`);
+  console.log(`[reply] ${new Date().toISOString()} …${String(session.phone).slice(-4)} ${photos?.length ? `${photos.length} photo(s) + ` : ''}${kind}${locations?.length ? ` + ${locations.length} pin(s)` : ''}`);
   for (const photo of photos || []) {
     try {
       await wa.sendImage(session.phone, photo.url, photo.caption);
@@ -830,6 +852,13 @@ ${cta.url}`);
   } else {
     await wa.sendText(session.phone, text);
     if (buttons?.length) await wa.sendButtons(session.phone, t(session.lang).confirmPrompt, buttons);
+  }
+  for (const location of locations || []) {
+    try {
+      await wa.sendLocation(session.phone, location);
+    } catch (error) {
+      console.error('[flow] location pin failed', location.name, error.message);
+    }
   }
   if (voice && config.openai.voiceReplies) {
     try {
