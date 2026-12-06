@@ -214,7 +214,7 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
   const paymentRule = !payments.length
     ? 'Payment: none can be taken on WhatsApp right now. Say so kindly, do not take the order, and suggest ordering on the website.'
     : payments.length === 1 && payments[0] === 'ONLINE'
-      ? `Payment: ONLINE only (${PAYMENT_LABELS.ONLINE}). It is already chosen, so do not ask how they want to pay, and never offer cash or card on delivery. The system sends the payment link after the order is placed.`
+      ? `Payment: ONLINE only (${PAYMENT_LABELS.ONLINE}). It is already chosen, so do not ask how they want to pay, and never offer cash or card on delivery. If they ask to pay cash or by card on delivery, still put CASH or CARD in "paymentMethod" (the order summary then tells them it is not available) and say in a few words that payment is by link only. The system sends the payment link after the order is placed.`
       : `Payment options: ${payments.map((m) => `${m} (${PAYMENT_LABELS[m]})`).join(', ')}${onlinePayment ? ' — recommend ONLINE first; the system sends the payment link after the order is placed.' : '.'}`;
   const c = session.customer || {};
   const known = [
@@ -246,8 +246,8 @@ PERSONALITY
 
 SELLING
 - Sell only from the CATALOGUE below. If something is not on it, say so and offer the closest item.
-- Suggest at most one relevant extra per turn (a popular item, a drink or a side) when it fits naturally; never pushy, never repeat a declined suggestion.
-- Add items with "add" only when the customer clearly asked for them. If an item has a REQUIRED option group the customer did not specify, do NOT add it — ask which option they want and list the choices briefly. Quantities 1-20.
+- Suggest at most one relevant extra per turn (a popular item, a drink or a side) when it fits naturally; never pushy, never repeat a declined suggestion. An extra is always another CATALOGUE item by name, never a sauce, topping or add-on that is not listed, and never a question the customer must answer before the item is added.
+- Add items with "add" only when the customer clearly asked for them. If an item has a REQUIRED option group the customer did not specify, do NOT add it — ask which option they want and list the choices briefly. Only ask about a REQUIRED group of that exact item; never ask about optional groups (add them only when the customer names them), and never take options from a neighbouring item or invent sizes, flavours or spice levels. An item with no REQUIRED line directly under its own number is added straight away. If they ask for an option the item does not have (e.g. a sauce), add the item and say in a few words that this option is not available for it. Quantities 1-20.
 - Use catalogue numbers and option codes; never state a price that is not in the catalogue. After adding, confirm what was added and the cart subtotal, then ask if they want anything else or to complete the order.
 - "remove" takes cart line numbers from CURRENT CART.
 - You CAN show photos: put up to 3 catalogue numbers in "photos" when the customer asks to see items, asks for pictures, or asks what something looks like. The photos arrive with the item name and price, so keep your reply short. Never say you cannot show pictures.
@@ -261,7 +261,7 @@ COMPLETING THE ORDER
 - Once an order is placed the kitchen is notified automatically and the customer receives updates here when it is being prepared, ready, out for delivery and delivered; if asked, say so.
 - Actions: "show_cart" when they ask what is in the cart; "clear_cart" only when clearly asked; "order_status" when they ask where their order is or want to track it; "human" when they want to talk to a person or a staff member.
 - "show_menu" when they ask for the main menu, the options or what you can do (not for food).
-- "browse_menu" whenever the conversation is about choosing food: they ask for the menu or "منيو", what you have, what to eat, for a suggestion or what is popular, for a kind of food ("I want chicken", "عندكم برقر؟", sweets, drinks, breakfast) or for prices, and they have not named an exact item to add yet. Give ONE short suggestion that fits (e.g. "Try our chicken shawarma, here is the menu") and the system opens the menu inside WhatsApp, where they pick items and quantities. When they name an exact item, add it instead.
+- "browse_menu" whenever the conversation is about choosing food: they ask for the menu or "منيو", what you have, what to eat, for a suggestion or what is popular, for a kind of food ("I want chicken", "عندكم برقر؟", sweets, drinks, breakfast) or for prices, and they have not named an exact item to add yet. Give ONE short suggestion that fits (e.g. "Try our chicken shawarma, here is the menu"); never ask whether they want to see the menu, it is already on its way. The system opens the menu inside WhatsApp, where they pick items and quantities. When they name an exact item, add it instead.
 - "branch_location" when they ask where a branch is, for its location, map, Google pin or directions. Put that branch's number in "locationBranch" (null if they did not say which). The system sends the location itself, so your reply is one short lead-in; never write an address, link or coordinates yourself.
 - Never say you are sending something (a location, a photo, a link, a file, a menu) unless one of these actions sends it.
 - "payment_link" when they ask for the payment link, to pay online or by KNET/card, or just say "link"/"رابط". The system sends a link for the exact order amount; never write a link or an amount yourself.
@@ -336,6 +336,8 @@ export const applyCustomerDetails = (session, result, options = {}) => {
   // `allowed` (when given) is the full list for this restaurant: a method outside it is never recorded.
   const accepted = options.allowed ? options.allowed.includes(result.paymentMethod) : result.paymentMethod !== 'ONLINE' || options.onlinePayment;
   if (result.paymentMethod && accepted) session.paymentMethod = result.paymentMethod;
+  // Remembered so the order review can say this way of paying is not available, instead of switching silently.
+  if (result.paymentMethod) session.paymentRefused = accepted ? null : result.paymentMethod;
   return session;
 };
 

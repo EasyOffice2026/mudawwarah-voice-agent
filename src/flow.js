@@ -110,6 +110,7 @@ export const reviewOrder = (session, settings, catalogue, branches = [], zones =
     orderType,
     deliveryFee: Number(zone?.deliveryFee ?? settings.deliveryFee ?? 0),
     paymentMethod: session.paymentMethod,
+    paymentRefused: session.paymentRefused || null,
     hasPin: Boolean(session.location),
     branch: branch ? { name: branchName(branch, session.lang), prep: branch.prepMinutes || 15 } : null,
   });

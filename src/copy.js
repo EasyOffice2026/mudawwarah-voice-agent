@@ -4,10 +4,20 @@ const PAYMENT = {
   en: { ONLINE: 'payment link (KNET or card)', CASH: 'cash on delivery', CARD: 'card on delivery' },
   ar: { ONLINE: 'رابط دفع (كي نت أو بطاقة)', CASH: 'كاش عند الاستلام', CARD: 'بطاقة عند الاستلام' },
 };
+// A pickup order is paid at the branch, not "on delivery".
+const PICKUP_PAYMENT = { en: { CASH: 'cash at pickup', CARD: 'card at pickup' }, ar: {} };
+// The way the customer asked to pay when the restaurant does not take it, named in the review so the switch is not silent.
+const REFUSED = { en: { CASH: 'cash', CARD: 'card on delivery', ONLINE: 'online payment' }, ar: { CASH: 'الكاش', CARD: 'البطاقة عند الاستلام', ONLINE: 'الدفع أونلاين' } };
+const paymentLine = (lang, paymentMethod, orderType, refused) => {
+  const label = (orderType === 'PICKUP' && PICKUP_PAYMENT[lang][paymentMethod]) || PAYMENT[lang][paymentMethod] || paymentMethod;
+  const note = refused && refused !== paymentMethod && REFUSED[lang][refused];
+  if (lang === 'ar') return `الدفع: ${label}${note ? ` (${note} غير متوفر حالياً)` : ''}`;
+  return `Payment: ${label}${note ? ` (${note} is not available)` : ''}`;
+};
 
 const dictionary = {
   en: {
-    reviewOrder: ({ cart, customer: c, orderType, deliveryFee, paymentMethod, hasPin, branch }) =>
+    reviewOrder: ({ cart, customer: c, orderType, deliveryFee, paymentMethod, paymentRefused, hasPin, branch }) =>
       [
         'Please check your order:',
         cart,
@@ -16,7 +26,7 @@ const dictionary = {
             ? `Pickup from our ${branch.name} branch (ready about ${branch.prep} min after you confirm)`
             : 'Pickup from the restaurant'
           : `Delivery fee: ${money(deliveryFee)}\nDeliver to: Area ${c.area}, Block ${c.block}, Street ${c.street}, Building ${c.building}${hasPin ? ' (map pin received)' : ''}`,
-        `Payment: ${PAYMENT.en[paymentMethod] || paymentMethod}`,
+        paymentLine('en', paymentMethod, orderType, paymentRefused),
         '',
         'Tap "Confirm order" or reply "yes" — or tell me what to change.',
       ].join('\n'),
@@ -139,7 +149,7 @@ const dictionary = {
     kitchenFeedback: (n, rating, comment) => `Feedback for order ${n}: ${rating}/5${comment ? ` — "${comment}"` : ''}`,
   },
   ar: {
-    reviewOrder: ({ cart, customer: c, orderType, deliveryFee, paymentMethod, hasPin, branch }) =>
+    reviewOrder: ({ cart, customer: c, orderType, deliveryFee, paymentMethod, paymentRefused, hasPin, branch }) =>
       [
         'راجع طلبك لو سمحت:',
         cart,
@@ -148,7 +158,7 @@ const dictionary = {
             ? `استلام من فرع ${branch.name} (يكون جاهز تقريباً بعد ${branch.prep} دقيقة من التأكيد)`
             : 'استلام من المطعم'
           : `رسوم التوصيل: ${money(deliveryFee)}\nالتوصيل إلى: منطقة ${c.area}، قطعة ${c.block}، شارع ${c.street}، مبنى ${c.building}${hasPin ? ' (وصلني الموقع على الخريطة)' : ''}`,
-        `الدفع: ${PAYMENT.ar[paymentMethod] || paymentMethod}`,
+        paymentLine('ar', paymentMethod, orderType, paymentRefused),
         '',
         'اضغط "تأكيد الطلب" أو رد "إي"، أو قول لي شنو تبي تغيّر.',
       ].join('\n'),

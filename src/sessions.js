@@ -91,6 +91,7 @@ export const remember = (session, role, content) => {
 export const resetOrder = (session) => {
   session.cart = [];
   session.paymentMethod = null;
+  session.paymentRefused = null;
   session.orderType = null;
   session.pickupLocationId = null;
   session.location = null;

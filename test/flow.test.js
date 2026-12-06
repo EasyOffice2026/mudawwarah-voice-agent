@@ -432,6 +432,32 @@ test('"link" while an order is still being put together reviews it with online p
   assert.match(sentTexts(calls).at(-1).text, /Order MD-1001 is reserved — total 4\.000 KWD\.\n2 × Chicken Shawarma \(Garlic\)\nPay securely/);
 });
 
+test('asking to pay cash where the restaurant only takes KNET: the review says cash is not available', async () => {
+  // As live: payments through the website, which takes KNET and Apple Pay only.
+  const before = { methods: settings.paymentMethods, online: settings.onlinePayment, provider: config.payment.provider };
+  Object.assign(settings, { paymentMethods: 'KNET,APPLE_PAY', onlinePayment: 'true' });
+  config.payment.provider = 'website';
+  try {
+    Object.assign(sessions.get(PHONE), {
+      greeted: true,
+      lang: 'en',
+      cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }],
+      customer: { name: 'Sara', area: 'Salmiya', block: '4', street: '5', building: '12', notes: null },
+      orderType: 'DELIVERY',
+    });
+    modelTurns.push(turn('en', 'Sure.', { paymentMethod: 'CASH', action: 'place_order' }));
+    await handleInbound({ phone: PHONE, text: "that's all, cash please" });
+    assert.match(sentMessages(calls).at(-1).text, /Payment: payment link \(KNET or card\) \(cash is not available\)/);
+    // The order itself goes to the website as KNET.
+    await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+    assert.equal(createdOrders[0].paymentMethod, 'KNET');
+  } finally {
+    Object.assign(settings, { paymentMethods: before.methods, onlinePayment: before.online });
+    if (before.online === undefined) delete settings.onlinePayment;
+    config.payment.provider = before.provider;
+  }
+});
+
 test('complaint from the menu: the next message (text or voice) is logged with a reference and the team is alerted', async () => {
   Object.assign(sessions.get(PHONE), { greeted: true, lang: 'ar', lastOrderNumber: 'MD-1001' });
   await handleInbound({ phone: PHONE, replyId: 'menu:complaint', text: 'شكوى / مساعدة' });
@@ -537,7 +563,7 @@ test('tapping a branch makes the order pickup from it; review, order payload, ki
 
   // No address is needed for pickup: "Review my order" goes straight to the summary.
   await handleInbound({ phone: PHONE, replyId: 'order:review', text: 'Review my order' });
-  assert.match(sentMessages(calls).at(-1).text, /Pickup from our Al Jahra branch \(ready about 25 min after you confirm\)/);
+  assert.match(sentMessages(calls).at(-1).text, /Pickup from our Al Jahra branch \(ready about 25 min after you confirm\)\nPayment: cash at pickup/);
   assert.doesNotMatch(sentMessages(calls).at(-1).text, /Delivery fee/);
   await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
   assert.equal(createdOrders[0].orderType, 'PICKUP');
