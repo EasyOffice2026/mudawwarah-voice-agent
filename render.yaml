@@ -2,22 +2,18 @@ services:
   - type: web
     name: mudawwarah-voice-agent
     runtime: node
-    # Starter, not free: Render gives persistent disks only to paid instances,
-    # and a free one sleeps after 15 idle minutes, so a customer's first message
-    # would wait for a cold start. Sessions and orders live on the disk.
-    plan: starter
+    # Free: no disk (Render gives disks only to paid instances), so sessions,
+    # tracked orders and feedback live in memory and are lost on a restart or
+    # deploy. It also sleeps after 15 idle minutes: an outside monitor calling
+    # /ping every 10 minutes keeps it awake (README, "Deploy"). With a paid plan,
+    # set plan: starter and add the disk and DATA_DIR back.
+    plan: free
     buildCommand: npm ci
     startCommand: npm start
-    healthCheckPath: /health
-    disk:
-      name: sessions
-      mountPath: /var/data
-      sizeGB: 1
+    healthCheckPath: /ping
     envVars:
       - key: NODE_VERSION
         value: 20
-      - key: DATA_DIR
-        value: /var/data
       - key: MDAWRA_API_URL
         value: https://mudawwrah-website.onrender.com/api
       - key: MDAWRA_TENANT

@@ -13,6 +13,10 @@ import { verifyMenuToken, renderMenuPage, cartFromPage } from './menuPage.js';
 export const app = express();
 app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
+// For a keep-awake monitor and the host's health check: answers at once and calls nothing outside, so
+// pinging it every few minutes costs no OpenAI or Meta request. /health is the full check.
+app.get('/ping', (_req, res) => res.type('text').send('ok'));
+
 // ok stays true while the server runs (a host restarting it would not fix a bad key); openai is whether OpenAI
 // really accepts the key, with its reason when not, since without it every customer gets "assistant offline".
 app.get('/health', async (_req, res) => {

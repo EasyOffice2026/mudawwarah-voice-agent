@@ -109,3 +109,11 @@ test('feedback endpoint requires the admin token', async () => {
   const res = await fetch(`${base}/feedback`, { headers: { authorization: 'Bearer admin-secret' } });
   assert.deepEqual(await res.json(), []);
 });
+
+test('/ping answers ok and calls nothing outside', async () => {
+  const before = calls.length;
+  const response = await fetch(`${base}/ping`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'ok');
+  assert.equal(calls.length, before);
+});
