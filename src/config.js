@@ -57,7 +57,8 @@ export const config = {
   openai: {
     apiKey: process.env.OPENAI_API_KEY || '',
     baseUrl: (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, ''),
-    chatModel: process.env.CHAT_MODEL || 'gpt-4o-mini',
+    // gpt-4.1: on the live menu gpt-4o-mini asked for sauces an item does not have and sometimes did not add the item.
+    chatModel: process.env.CHAT_MODEL || 'gpt-4.1',
     transcribeModel: process.env.TRANSCRIBE_MODEL || 'gpt-4o-mini-transcribe',
     ttsModel: process.env.TTS_MODEL || 'gpt-4o-mini-tts',
     ttsVoice: process.env.TTS_VOICE || 'alloy',

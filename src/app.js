@@ -13,6 +13,10 @@ import { verifyMenuToken, renderMenuPage, cartFromPage } from './menuPage.js';
 export const app = express();
 app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
+// For a keep-awake monitor and the host's health check: answers at once and calls nothing outside, so
+// pinging it every few minutes costs no OpenAI or Meta request. /health is the full check.
+app.get('/ping', (_req, res) => res.type('text').send('ok'));
+
 // ok stays true while the server runs (a host restarting it would not fix a bad key); openai is whether OpenAI
 // really accepts the key, with its reason when not, since without it every customer gets "assistant offline".
 app.get('/health', async (_req, res) => {
@@ -60,6 +64,13 @@ app.post('/webhook', (req, res) => {
     for (const change of entry.changes || []) {
       const value = change.value || {};
       if (config.whatsapp.phoneNumberId && value.metadata?.phone_number_id && value.metadata.phone_number_id !== config.whatsapp.phoneNumberId) continue;
+      // A reply Meta could not deliver (number not on the test list, 24-hour window closed, payment problem) is
+      // only reported here, after the send itself succeeded: without this line "I got no reply" leaves no trace.
+      for (const status of value.statuses || []) {
+        if (status.status !== 'failed') continue;
+        const why = (status.errors || []).map((e) => `${e.code} ${e.title || ''}${e.error_data?.details ? ` (${e.error_data.details})` : ''}`.trim()).join('; ');
+        console.error(`[webhook] message to …${String(status.recipient_id || '').slice(-4)} was not delivered: ${why || 'no reason given'}`);
+      }
       const contacts = value.contacts || [];
       for (const message of value.messages || []) {
         if (isDuplicate(message.id)) continue;
@@ -125,7 +136,7 @@ app.get('/m/:token', async (req, res) => {
     const session = sessions.get(phone);
     res.set('Cache-Control', 'no-store');
     return res.type('html').send(
-      renderMenuPage({ categories, cart: session.cart, lang: session.lang, token: req.params.token, minimumOrder: settings.minimumOrder, restaurantName: settings.restaurantName || 'Mudawwarah' }),
+      renderMenuPage({ categories, cart: session.cart, lang: session.lang, token: req.params.token, minimumOrder: settings.minimumOrder, restaurantName: settings.restaurantNameEn || settings.restaurantName || 'Mudawwarah' }),
     );
   } catch (error) {
     console.error('[menu-page] could not render', error.message);

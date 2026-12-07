@@ -47,10 +47,15 @@ npm test
 
 ## Deploy
 
-`render.yaml` defines a Render web service on the **Starter** instance with a 1 GB persistent disk at `/var/data`. It cannot be the free instance: Render gives disks only to paid instances, and a free one sleeps after 15 idle minutes, so a customer's first message would wait for it to wake.
+`render.yaml` defines a Render web service on the **free** instance. Two limits come with it:
+
+- **It sleeps after 15 idle minutes**, and the next message waits about a minute for it to wake. Fix: a free monitor (UptimeRobot or cron-job.org) calling `https://<service>.onrender.com/ping` every 10 minutes. `/ping` calls nothing outside, so it costs no OpenAI or Meta request. One service awake all month uses about 744 of the 750 free instance hours a Render workspace gets, so keep only this service awake.
+- **It has no disk.** Conversations in progress, the orders being tracked for status messages, and feedback are kept in memory, so a restart or a deploy loses them. The orders themselves are safe in the restaurant's admin panel; what is lost is a half-finished chat (the customer starts again) and the status messages for orders placed before the restart. Deploy when the restaurant is closed.
+
+On a paid plan: set `plan: starter`, add a disk at `/var/data` and `DATA_DIR=/var/data`, and nothing is lost on a restart.
 
 1. Render → **New → Blueprint** → connect this repository → it reads `render.yaml`.
-2. Enter the variables marked `sync: false`: `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `OPENAI_API_KEY`, `KITCHEN_WHATSAPP_NUMBER`. Leave `PUBLIC_URL` for step 4. `ADMIN_TOKEN` is generated.
+2. Enter the variables marked `sync: false`: `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `OPENAI_API_KEY`, `KITCHEN_WHATSAPP_NUMBER`. Leave `PUBLIC_URL` for step 4. `ADMIN_TOKEN` is generated. Then bring over **everything else** from the `.env` that works today, not only these: service → **Environment → Add from .env** → paste the file. That carries the order form (`WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_ORDER_FLOW_ID`, `WHATSAPP_ORDER_FLOW_MODE`), the catalogue (`WHATSAPP_CATALOG_ID`, `WHATSAPP_CATALOG_TOKEN`, `CATALOG_SITE_URL`), the menu page (`MENU_PAGE`, `MENU_LINK_SECRET`) and the voice settings (`VOICE_REPLIES`, `TTS_VOICE`, the model names). Before saving, delete `PORT` (Render sets it), `DATA_DIR` (no disk on the free plan) and `PUBLIC_URL` (the local one is the temporary tunnel). Compare the list with `.env.example`: every name there that has a value in your `.env` should now be in Render.
 3. Deploy. Open `https://<service>.onrender.com/health`: WhatsApp and OpenAI must both be OK.
 4. Set `PUBLIC_URL` to `https://<service>.onrender.com` and redeploy.
 5. Meta app → WhatsApp → Configuration → Webhook: callback URL `https://<service>.onrender.com/webhook`, the same verify token, subscribed to `messages`. This replaces the temporary tunnel.

@@ -730,3 +730,70 @@ test('a closed zone branch and the zone minimum are enforced before anything is 
   assert.equal(sentTexts(calls).at(-1).text, 'The minimum order is 5.000 KWD — shall I add something else?');
   assert.equal(createdOrders.length, 0);
 });
+
+test('two taps on Confirm order, fired together, place the order once; the second tap gets the order status', async () => {
+  Object.assign(sessions.get(PHONE), {
+    greeted: true,
+    lang: 'en',
+    cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }],
+    customer: { name: 'Sara', area: 'Salmiya', block: '4', street: '5', building: '12', notes: null },
+    orderType: 'DELIVERY',
+    paymentMethod: 'CASH',
+    awaitingConfirmation: true,
+  });
+  await Promise.all([
+    handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' }),
+    handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' }),
+  ]);
+  assert.equal(createdOrders.length, 1);
+  const toCustomer = sentTexts(calls).filter((m) => m.to === PHONE).map((m) => m.text);
+  assert.match(toCustomer.at(-2), /Order MD-1001/);
+  assert.equal(toCustomer.at(-1), 'Your last order MD-1001 is currently: received, waiting for the kitchen.');
+});
+
+test('messages from one customer are answered in the order they arrived, and a failed one does not block the next', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  modelTurns.push(turn('en', 'First answer.'), turn('en', 'Second answer.'));
+  const first = handleInbound({ phone: PHONE, text: 'what is in the shawarma' });
+  const second = handleInbound({ phone: PHONE, text: 'and how long does delivery take' });
+  await Promise.all([first, second]);
+  assert.deepEqual(sentTexts(calls).filter((m) => m.to === PHONE).map((m) => m.text), ['First answer.', 'Second answer.']);
+
+  // A message whose reply cannot be sent rejects, and the one after it is still handled.
+  const mocked = globalThis.fetch;
+  let failNext = true;
+  globalThis.fetch = (url, init) => {
+    if (failNext && String(url).includes('/12345/messages')) {
+      failNext = false;
+      return Promise.resolve(new Response(JSON.stringify({ error: { message: 'send refused' } }), { status: 400 }));
+    }
+    return mocked(url, init);
+  };
+  modelTurns.push(turn('en', 'Lost answer.'), turn('en', 'Third answer.'));
+  const lost = handleInbound({ phone: PHONE, text: 'do you have desserts today' });
+  const third = handleInbound({ phone: PHONE, text: 'and what about drinks' });
+  await assert.rejects(lost, /send refused/);
+  await third;
+  assert.equal(sentTexts(calls).filter((m) => m.to === PHONE).at(-1).text, 'Third answer.');
+});
+
+test('the kitchen hears that an order was paid even when the message to the customer cannot be sent', async () => {
+  const entry = orders.track({ order: { id: 'order-9', orderNumber: 'MD-9', status: 'PENDING', total: '5', orderType: 'PICKUP' }, phone: PHONE, lang: 'en', paymentMethod: 'ONLINE', paymentReference: 'order-9' });
+  const mocked = globalThis.fetch;
+  globalThis.fetch = (url, init) =>
+    String(url).includes('/12345/messages') && JSON.parse(init.body).to === PHONE
+      ? Promise.resolve(new Response(JSON.stringify({ error: { message: 'Re-engagement message' } }), { status: 400 }))
+      : mocked(url, init);
+  await orders.markPaid(entry);
+  assert.equal(entry.paid, true);
+  assert.match(sentTexts(calls).find((m) => m.to === KITCHEN).text, /MD-9 PAID online/);
+});
+
+test('an order nobody closed is dropped from tracking after three days', async () => {
+  const entry = orders.track({ order: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', total: '4', orderType: 'DELIVERY' }, phone: PHONE, lang: 'en', paymentMethod: 'CASH' });
+  await orders.pollOnce();
+  assert.ok(orders.get('order-1'), 'a fresh order stays tracked');
+  entry.createdAt = Date.now() - 4 * 24 * 60 * 60 * 1000;
+  await orders.pollOnce();
+  assert.equal(orders.get('order-1'), null);
+});

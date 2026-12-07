@@ -270,7 +270,7 @@ const dictionary = {
     feedbackThanks: 'شكراً على ملاحظاتك — توصل للفريق مباشرة. نشوفك المرة الجاية!',
     lastOrderStatus: (n, status) => `آخر طلب لك ${n} حالته الآن: ${dictionary.ar.statusLabel[status] || status}.`,
     noOrders: 'ما عندك طلبات سابقة عندنا.',
-    cartCleared: 'السلة فارغة الآن. شو تحب تطلب؟',
+    cartCleared: 'السلة فاضية الحين. شنو تبي تطلب؟',
     humanHandoff: 'حوّلت الموضوع لفريق المطعم وبيردون عليك هنا قريباً.',
     kitchenProblem: (n, phone) => `العميل ${phone} يبلغ أن الطلب ${n} لم يُستلم / فيه مشكلة. الرجاء التواصل معه.`,
     kitchenHuman: (phone, text) => `العميل ${phone} يطلب التحدث مع شخص: "${text}"`,

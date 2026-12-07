@@ -2,6 +2,9 @@ import { config } from './config.js';
 
 const headers = (extra = {}) => ({ Authorization: `Bearer ${config.openai.apiKey}`, ...extra });
 
+// No OpenAI call may hang: a customer's messages wait for one another, so a stuck request would freeze their chat.
+const within = (seconds) => AbortSignal.timeout(seconds * 1000);
+
 const fail = async (response, what) => {
   const body = await response.json().catch(() => ({}));
   throw new Error(body?.error?.message || `${what} failed with status ${response.status}`);
@@ -70,7 +73,7 @@ export const transcribe = async (buffer, mimeType) => {
   form.append('response_format', model.startsWith('whisper') ? 'verbose_json' : 'json');
   form.append('prompt', TRANSCRIBE_PROMPT);
   form.append('file', new Blob([buffer], { type: mimeType }), `voice.${extensionFor(mimeType)}`);
-  const response = await fetch(`${config.openai.baseUrl}/audio/transcriptions`, { method: 'POST', headers: headers(), body: form });
+  const response = await fetch(`${config.openai.baseUrl}/audio/transcriptions`, { method: 'POST', headers: headers(), body: form, signal: within(60) });
   if (!response.ok) await fail(response, 'Transcription');
   const data = await response.json();
   return { text: String(data.text || '').trim(), language: languageCode(data.language) };
@@ -81,6 +84,7 @@ export const completeJson = async ({ system, messages, schema, schemaName }) => 
   const response = await fetch(`${config.openai.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: headers({ 'Content-Type': 'application/json' }),
+    signal: within(60),
     body: JSON.stringify({
       model: config.openai.chatModel,
       temperature: 0.3,
@@ -108,6 +112,7 @@ export const synthesize = async (text, lang) => {
   const response = await fetch(`${config.openai.baseUrl}/audio/speech`, {
     method: 'POST',
     headers: headers({ 'Content-Type': 'application/json' }),
+    signal: within(60),
     body: JSON.stringify({
       model: config.openai.ttsModel,
       voice: config.openai.ttsVoice,
