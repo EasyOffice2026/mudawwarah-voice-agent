@@ -64,6 +64,13 @@ app.post('/webhook', (req, res) => {
     for (const change of entry.changes || []) {
       const value = change.value || {};
       if (config.whatsapp.phoneNumberId && value.metadata?.phone_number_id && value.metadata.phone_number_id !== config.whatsapp.phoneNumberId) continue;
+      // A reply Meta could not deliver (number not on the test list, 24-hour window closed, payment problem) is
+      // only reported here, after the send itself succeeded: without this line "I got no reply" leaves no trace.
+      for (const status of value.statuses || []) {
+        if (status.status !== 'failed') continue;
+        const why = (status.errors || []).map((e) => `${e.code} ${e.title || ''}${e.error_data?.details ? ` (${e.error_data.details})` : ''}`.trim()).join('; ');
+        console.error(`[webhook] message to …${String(status.recipient_id || '').slice(-4)} was not delivered: ${why || 'no reason given'}`);
+      }
       const contacts = value.contacts || [];
       for (const message of value.messages || []) {
         if (isDuplicate(message.id)) continue;
@@ -129,7 +136,7 @@ app.get('/m/:token', async (req, res) => {
     const session = sessions.get(phone);
     res.set('Cache-Control', 'no-store');
     return res.type('html').send(
-      renderMenuPage({ categories, cart: session.cart, lang: session.lang, token: req.params.token, minimumOrder: settings.minimumOrder, restaurantName: settings.restaurantName || 'Mudawwarah' }),
+      renderMenuPage({ categories, cart: session.cart, lang: session.lang, token: req.params.token, minimumOrder: settings.minimumOrder, restaurantName: settings.restaurantNameEn || settings.restaurantName || 'Mudawwarah' }),
     );
   } catch (error) {
     console.error('[menu-page] could not render', error.message);

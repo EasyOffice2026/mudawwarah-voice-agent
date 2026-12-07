@@ -124,7 +124,12 @@ export const markPaid = async (entry) => {
   if (entry.paid) return;
   entry.paid = true;
   persist();
-  await wa.sendText(entry.phone, t(entry.lang).paymentReceived(entry.orderNumber));
+  // The kitchen's notice must not depend on the customer's: a failed message to the customer used to skip it.
+  try {
+    await wa.sendText(entry.phone, t(entry.lang).paymentReceived(entry.orderNumber));
+  } catch (error) {
+    console.error('[orders] could not tell the customer the payment arrived', entry.orderNumber, error.message);
+  }
   // An order paid on the website's page was held back from the kitchen until now: this is its first notice.
   await notifyKitchen(entry.kitchenText ? `${entry.kitchenText}\nPAID online — start preparing.` : `Order ${entry.orderNumber} PAID online — start preparing.`);
 };
@@ -165,11 +170,15 @@ export const announceStatus = async (entry, status) => {
 
 // Timed from when the link was last sent, so a cash order switched to online later is not dropped at once.
 const isAbandoned = (entry) => !entry.paid && Date.now() - (entry.paymentRequestedAt || entry.createdAt) > config.kitchen.paymentTimeoutMinutes * 60 * 1000;
+// Nothing more is said about an order after three days: one whose "did you receive it?" was never answered, or
+// that the kitchen never closed, would otherwise be kept (and polled) for ever.
+const STALE_MS = 3 * 24 * 60 * 60 * 1000;
+const isStale = (entry) => Date.now() - entry.createdAt > STALE_MS;
 
 /** One polling pass; exported so tests can drive it without timers. */
 export const pollOnce = async () => {
   for (const entry of [...tracked.values()]) {
-    if (isAbandoned(entry)) {
+    if (isAbandoned(entry) || isStale(entry)) {
       untrack(entry.id);
       continue;
     }

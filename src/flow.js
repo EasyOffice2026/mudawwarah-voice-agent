@@ -106,7 +106,8 @@ export const reviewOrder = (session, settings, catalogue, branches = [], zones =
   session.awaitingConfirmation = true;
   return t(session.lang).reviewOrder({
     cart: describeCart(session.cart, catalogue, session.lang),
-    customer: session.customer,
+    // The area is kept under its English name for the website; the customer reads it in their own language.
+    customer: zone ? { ...session.customer, area: zoneName(zone, session.lang) } : session.customer,
     orderType,
     deliveryFee: Number(zone?.deliveryFee ?? settings.deliveryFee ?? 0),
     paymentMethod: session.paymentMethod,
@@ -474,7 +475,7 @@ export const runAgent = async (session, text) => {
   let result;
   try {
     result = await openai.completeJson({
-      system: systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones }),
+      system: systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones }),
       messages: session.history.map((h) => ({ role: h.role, content: h.content })),
       schema: RESPONSE_SCHEMA,
       schemaName: 'sales_turn',
@@ -611,7 +612,8 @@ const handleOrderButton = async (session, replyId, title) => {
   if (replyId !== 'order:confirm') return null;
   if (!session.awaitingConfirmation) {
     // An old Confirm button, or the order changed since: show where the order stands instead of guessing.
-    if (!session.cart?.length) return null;
+    // Nothing in the cart means the order behind this button is already placed (a second tap): say how it stands.
+    if (!session.cart?.length) return session.lastOrderId ? orderStatus(session) : null;
     const { categories, settings, branches, zones } = await loadStore();
     const text = reviewOrder(session, settings, buildCatalogue(categories), branches, zones);
     return { text, buttons: session.awaitingConfirmation ? confirmButtons(session.lang) : null };
@@ -663,8 +665,24 @@ export const handleAfterSales = async (session, { text, replyId }) => {
   return copy.feedbackThanks;
 };
 
-/** Entry point for one inbound WhatsApp message. */
-export const handleInbound = async ({ phone, waName, text, replyId, audioId, mimeType, location, unsupported, cartOrder, flowReply, pageCart }) => {
+/**
+ * Entry point for one inbound WhatsApp message. A customer's messages are handled one at a time, in the order
+ * they arrived: two taps on "Confirm order" a second apart used to run side by side and could place the order
+ * twice, and two quick messages could be answered out of order.
+ */
+const queues = new Map();
+export const handleInbound = (input) => {
+  const run = (queues.get(input.phone) || Promise.resolve()).then(() => processInbound(input));
+  // The next message waits for this one whether it worked or not.
+  const tail = run.catch(() => {});
+  queues.set(input.phone, tail);
+  tail.then(() => {
+    if (queues.get(input.phone) === tail) queues.delete(input.phone);
+  });
+  return run;
+};
+
+const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType, location, unsupported, cartOrder, flowReply, pageCart }) => {
   const session = sessions.get(phone, waName);
   const copy = () => t(session.lang);
   let utterance = text || '';

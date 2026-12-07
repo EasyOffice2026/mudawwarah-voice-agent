@@ -208,7 +208,7 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
   const chosenBranch = branches.find((b) => b.id === session.pickupLocationId);
   const zone = zones.length && session.customer?.area ? matchZone(session.customer.area, zones) : null;
   const deliveryAreas = zones.length
-    ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones.\n`
+    ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead; still add the items they asked for to the cart, so they do not have to repeat them. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones.\n`
     : '';
   const payments = allowedPaymentMethods(settings, onlinePayment, viaWebsite);
   const paymentRule = !payments.length

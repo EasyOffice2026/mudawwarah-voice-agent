@@ -18,6 +18,8 @@ services:
         value: https://mudawwrah-website.onrender.com/api
       - key: MDAWRA_TENANT
         value: mdawra
+      - key: CHAT_MODEL
+        value: gpt-4.1
       - key: WHATSAPP_TOKEN
         sync: false
       - key: WHATSAPP_PHONE_NUMBER_ID

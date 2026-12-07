@@ -117,3 +117,20 @@ test('/ping answers ok and calls nothing outside', async () => {
   assert.equal(await response.text(), 'ok');
   assert.equal(calls.length, before);
 });
+
+test('a reply Meta could not deliver is written to the log with its reason, without the full number', async () => {
+  const body = JSON.stringify({ entry: [{ changes: [{ field: 'messages', value: { metadata: { phone_number_id: '12345' }, statuses: [
+    { id: 'wamid.a', status: 'delivered', recipient_id: '96555001234' },
+    { id: 'wamid.b', status: 'failed', recipient_id: '96555001234', errors: [{ code: 131030, title: 'Recipient phone number not in allowed list' }] },
+  ] } }] }] });
+  const logged = [];
+  const realError = console.error;
+  console.error = (...args) => logged.push(args.join(' '));
+  try {
+    const res = await fetch(`${base}/webhook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': sign(body) }, body });
+    assert.equal(res.status, 200);
+  } finally {
+    console.error = realError;
+  }
+  assert.deepEqual(logged, ['[webhook] message to …1234 was not delivered: 131030 Recipient phone number not in allowed list']);
+});
