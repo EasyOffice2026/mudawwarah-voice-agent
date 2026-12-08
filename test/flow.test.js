@@ -797,3 +797,41 @@ test('an order nobody closed is dropped from tracking after three days', async (
   await orders.pollOnce();
   assert.equal(orders.get('order-1'), null);
 });
+
+test('a flood from one number stops reaching the model after the hourly limit, with one notice', async () => {
+  const limit = config.limits.messagesPerHour;
+  config.limits.messagesPerHour = 3;
+  try {
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+    for (let i = 0; i < 3; i += 1) {
+      modelTurns.push(turn('en', 'Noted.'));
+      await handleInbound({ phone: PHONE, text: `message ${i}` });
+    }
+    assert.equal(prompts.length, 3);
+    await handleInbound({ phone: PHONE, text: 'message 3' });
+    await handleInbound({ phone: PHONE, text: 'message 4' });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(prompts.length, 3, 'no model call over the limit');
+    assert.equal(sentTexts(calls).filter((m) => /pausing/.test(m.text)).length, 1, 'one notice, not one per message');
+    // Another customer is not affected.
+    modelTurns.push(turn('en', 'Hello!'));
+    Object.assign(sessions.get('96550002222'), { greeted: true, lang: 'en' });
+    await handleInbound({ phone: '96550002222', text: 'one chicken shawarma please' });
+    assert.equal(prompts.length, 4);
+  } finally {
+    config.limits.messagesPerHour = limit;
+  }
+});
+
+test('a voice note over the size cap is never sent for transcription', async () => {
+  const cap = config.limits.maxVoiceBytes;
+  config.limits.maxVoiceBytes = 4;
+  try {
+    await handleInbound({ phone: PHONE, audioId: 'media-1', mimeType: 'audio/ogg' });
+    assert.equal(calls.filter((c) => c.url.includes('/audio/transcriptions')).length, 0);
+    assert.equal(prompts.length, 0);
+    assert.match(sentTexts(calls).at(-1).text, /too long/);
+  } finally {
+    config.limits.maxVoiceBytes = cap;
+  }
+});

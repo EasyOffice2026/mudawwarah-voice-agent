@@ -44,6 +44,10 @@ npm test
 | `ORDER_POLL_SECONDS` | How often order status is checked (default 30). |
 | `DATA_DIR` | Directory for `sessions.json`, `orders.json`, `feedback.json` so a restart loses nothing. |
 | `ADMIN_TOKEN` | Protects `GET /feedback`. |
+| `MESSAGES_PER_HOUR`, `MAX_VOICE_KB` | Cost guards (defaults 60 and 1024). A number that sends more than 60 messages in an hour gets one "pausing" notice, and its further messages are dropped without any OpenAI call until the hour has room. A voice note over 1 MB (about eight minutes) is not transcribed; the customer is asked for a shorter one. Also set a monthly spend limit in the OpenAI dashboard: these guard one number, not the whole bill. |
+| `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_ORDER_FLOW_ID`, `WHATSAPP_ORDER_FLOW_MODE` | The WhatsApp order form (`npm run flow:sync`); `draft` mode until Meta allows publishing. |
+| `WHATSAPP_CATALOG_ID`, `WHATSAPP_CATALOG_TOKEN`, `CATALOG_SITE_URL` | The WhatsApp catalogue (`npm run catalog:sync`). |
+| `MENU_PAGE`, `MENU_LINK_SECRET` | The web menu page sent as a link in the chat; needs an https `PUBLIC_URL`. |
 
 ## Deploy
 
@@ -78,4 +82,14 @@ src/
   whatsapp.js  Meta Graph API client + webhook helpers
   sessions.js  Per-customer conversation state
   copy.js      Bilingual system messages
+  config.js    Every environment variable, with its default
+  branches.js  Pickup branches, opening hours and delivery zones from the website
+  branchLocations.js  Map pins for the branches
+  catalog.js   WhatsApp catalogue: product lists and the cart sent back
+  orderFlow.js WhatsApp order form (Flow): the menu as a form, and its reply
+  menuPage.js  The web menu page (photos + cart) and its signed links
+scripts/
+  sync-catalog.mjs     npm run catalog:sync — upload the menu to the WhatsApp catalogue
+  sync-order-flow.mjs  npm run flow:sync — publish the order form, prints its ID
+  check-syntax.mjs     npm run lint
 ```

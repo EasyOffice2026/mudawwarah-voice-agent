@@ -671,7 +671,35 @@ export const handleAfterSales = async (session, { text, replyId }) => {
  * twice, and two quick messages could be answered out of order.
  */
 const queues = new Map();
+const HOUR = 60 * 60 * 1000;
+
+/**
+ * True when this number has already sent config.limits.messagesPerHour messages in the last hour. Counted on
+ * arrival, on the customer's session. The first message over the limit gets one notice; the rest are dropped,
+ * with no OpenAI call, until the hour has room again.
+ */
+const overLimit = (phone, waName) => {
+  const max = config.limits.messagesPerHour;
+  if (!(max > 0)) return false;
+  const session = sessions.get(phone, waName);
+  const now = Date.now();
+  const recent = (session.recent || []).filter((at) => now - at < HOUR);
+  session.recent = recent;
+  if (recent.length < max) {
+    recent.push(now);
+    session.limitNotified = false;
+    return false;
+  }
+  console.warn(`[limit] …${String(phone).slice(-4)} over ${max} messages an hour; message dropped`);
+  if (!session.limitNotified) {
+    session.limitNotified = true;
+    wa.sendText(phone, t(session.lang).tooManyMessages).catch((error) => console.error('[limit] notice failed', error.message));
+  }
+  return true;
+};
+
 export const handleInbound = (input) => {
+  if (overLimit(input.phone, input.waName)) return Promise.resolve();
   const run = (queues.get(input.phone) || Promise.resolve()).then(() => processInbound(input));
   // The next message waits for this one whether it worked or not.
   const tail = run.catch(() => {});
@@ -739,6 +767,8 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     if (!isOpenAiConfigured()) return finish(session, copy().aiUnavailable, false);
     try {
       const media = await wa.downloadMedia(audioId);
+      // A very long note costs transcription by the minute and is never an order: ask for a shorter one.
+      if (media?.buffer?.length > config.limits.maxVoiceBytes) return finish(session, copy().voiceTooLong, false);
       const { text: transcript, language } = await openai.transcribe(media.buffer, mimeType || media.mimeType);
       if (!transcript) return finish(session, copy().unclearVoice, false);
       utterance = transcript;
