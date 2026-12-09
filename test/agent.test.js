@@ -28,13 +28,31 @@ test('valid additions are priced from the live menu, clamped and de-duplicated p
     { add: [{ item: 1, quantity: 99, options: ['1a', '1b', '1c', 'zz'] }, { item: 2, quantity: 0, options: [] }, { item: 42, quantity: 1, options: [] }], remove: [] },
     catalogue,
   );
-  assert.deepEqual(cart, [
-    { menuItemId: 'item-shawarma', quantity: 20, optionIds: ['opt-garlic', 'opt-cheese'] },
-    { menuItemId: 'item-cola', quantity: 1, optionIds: [] },
-  ]);
+  // Quantity 0 adds nothing (it used to be read as 1), and an unknown item number is ignored.
+  assert.deepEqual(cart, [{ menuItemId: 'item-shawarma', quantity: 20, optionIds: ['opt-garlic', 'opt-cheese'] }]);
   const priced = priceCart(cart, catalogue);
   assert.equal(priced.lines[0].unit, 1.75);
-  assert.equal(priced.subtotal, 35.5);
+  assert.equal(priced.subtotal, 35);
+});
+
+test('quantity 0 for an item in the cart takes its line off', () => {
+  const start = [
+    { menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] },
+    { menuItemId: 'item-cola', quantity: 3, optionIds: [] },
+  ];
+  const { cart } = applyCartChanges(start, { add: [{ item: 2, quantity: 0, options: [] }], remove: [] }, catalogue);
+  assert.deepEqual(cart, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
+  // Named without its options, the only line of that item is the one meant.
+  const { cart: emptied } = applyCartChanges(cart, { add: [{ item: 1, quantity: 0, options: [] }], remove: [] }, catalogue);
+  assert.deepEqual(emptied, []);
+});
+
+test('a group takes as many options as the restaurant allows: one unless it says more', () => {
+  const twoSauces = buildCatalogue([{ id: 'c', nameEn: 'Mains', items: [{ id: 'i', nameEn: 'Wrap', price: '1', options: [
+    { id: 'a', nameEn: 'Garlic', groupEn: 'Sauce', maxSelect: 2 }, { id: 'b', nameEn: 'Hot', groupEn: 'Sauce', maxSelect: 2 }, { id: 'c', nameEn: 'Mayo', groupEn: 'Sauce', maxSelect: 2 },
+  ] }] }]);
+  assert.match(twoSauces.text, /optional Sauce \(up to 2\): 1a=Garlic, 1b=Hot, 1c=Mayo/);
+  assert.deepEqual(applyCartChanges([], { add: [{ item: 1, quantity: 1, options: ['1a', '1b', '1c', '1a'] }], remove: [] }, twoSauces).cart, [{ menuItemId: 'i', quantity: 1, optionIds: ['a', 'b'] }]);
 });
 
 test('remove uses 1-based cart line numbers and ignores bad ones', () => {
@@ -47,7 +65,7 @@ test('customer details merge without erasing what is already known', () => {
   const session = blank('96550000000');
   applyCustomerDetails(session, { customer: { name: 'Sara', area: 'Salmiya', block: null, street: '', building: null, notes: null }, orderType: 'DELIVERY', paymentMethod: 'ONLINE' });
   applyCustomerDetails(session, { customer: { name: null, area: null, block: '4', street: null, building: null, notes: null }, orderType: null, paymentMethod: 'ONLINE' }, { onlinePayment: true });
-  assert.deepEqual(session.customer, { name: 'Sara', area: 'Salmiya', block: '4', street: null, building: null, notes: null });
+  assert.deepEqual(session.customer, { name: 'Sara', phone: null, area: 'Salmiya', block: '4', street: null, building: null, notes: null });
   assert.equal(session.orderType, 'DELIVERY');
   assert.equal(session.paymentMethod, 'ONLINE');
 });
@@ -61,7 +79,7 @@ test('ONLINE payment is only accepted when a payment link provider is enabled', 
 });
 
 test('missingForOrder asks delivery or pickup first, then lists the address only for delivery', () => {
-  const session = blank('1');
+  const session = blank('96550000000');
   session.cart = [{ menuItemId: 'item-cola', quantity: 1, optionIds: [] }];
   assert.deepEqual(missingForOrder(session, settings).missing, ['name', 'orderType', 'paymentMethod']);
   session.orderType = 'DELIVERY';

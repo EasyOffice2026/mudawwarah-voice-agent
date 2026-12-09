@@ -95,6 +95,12 @@ export const update = (entry) => {
   return entry;
 };
 
+/**
+ * Whether anyone on the restaurant's side hears about a complaint, a "talk to the team" request or a missing order
+ * here. Without a team number the customer is given the restaurant's phone instead of "someone will get back to you".
+ */
+export const teamIsAlerted = () => Boolean(config.kitchen.whatsappNumber);
+
 export const notifyKitchen = async (text) => {
   if (!config.kitchen.whatsappNumber) return;
   try {
@@ -226,10 +232,24 @@ export const recordFeedback = ({ entry, rating, comment }) => {
 
 export const listFeedback = () => [...feedback].reverse();
 
-/** Logs a customer complaint for the team; returns the record with its reference (C-0001, C-0002, …). */
-export const recordComplaint = ({ phone, name, orderNumber, text }) => {
+/**
+ * A complaint's reference: C-MMDD-HHMM in Kuwait time (C-1209-0742), with a letter added for a second one in the
+ * same minute. A running number (C-0001) started again at 1 with every restart on a host without a disk, so
+ * nearly every complaint carried the same reference.
+ */
+const complaintRef = (now) => {
+  const local = new Date(now.getTime() + 3 * 60 * 60 * 1000);
+  const two = (n) => String(n).padStart(2, '0');
+  const base = `C-${two(local.getUTCMonth() + 1)}${two(local.getUTCDate())}-${two(local.getUTCHours())}${two(local.getUTCMinutes())}`;
+  let ref = base;
+  for (let i = 0; complaints.some((c) => c.ref === ref); i += 1) ref = `${base}${String.fromCharCode(98 + i)}`;
+  return ref;
+};
+
+/** Logs a customer complaint for the team; returns the record with its reference (see `complaintRef`). */
+export const recordComplaint = ({ phone, name, orderNumber, text, now = new Date() }) => {
   const record = {
-    ref: `C-${String(complaints.length + 1).padStart(4, '0')}`,
+    ref: complaintRef(now),
     phone,
     name: name || null,
     orderNumber: orderNumber || null,

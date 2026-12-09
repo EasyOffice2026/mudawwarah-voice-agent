@@ -7,6 +7,19 @@
 
 import { matchZone } from './branches.js';
 
+/**
+ * The 8 digits of a Kuwait mobile number, or null. The website takes orders for Kuwait numbers only (8 digits
+ * starting with 9, 6, 5 or 4, with or without 965 in front); Arabic digits are read as digits.
+ */
+export const kuwaitMobile = (value) => {
+  const digits = String(value ?? '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/\D/g, '')
+    .replace(/^(00)?965(?=\d{8}$)/, '');
+  return /^[4569]\d{7}$/.test(digits) ? digits : null;
+};
+
 export const money = (value) => `${Number(value).toFixed(3)} KWD`;
 const round3 = (value) => Number(Number(value).toFixed(3));
 
@@ -18,7 +31,7 @@ const nullableString = { type: ['string', 'null'] };
 export const RESPONSE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['lang', 'reply', 'add', 'remove', 'photos', 'customer', 'orderType', 'pickupBranch', 'locationBranch', 'paymentMethod', 'action', 'complaint'],
+  required: ['lang', 'reply', 'add', 'remove', 'photos', 'customer', 'orderType', 'pickupBranch', 'locationBranch', 'paymentMethod', 'promoCode', 'action', 'complaint'],
   properties: {
     lang: { type: 'string', enum: ['en', 'ar'], description: 'Language the customer is using.' },
     reply: { type: 'string', description: 'What to say to the customer, in their language. Plain spoken text, 1-3 sentences.' },
@@ -31,7 +44,7 @@ export const RESPONSE_SCHEMA = {
         required: ['item', 'quantity', 'options'],
         properties: {
           item: { type: 'integer', description: 'Catalogue number.' },
-          quantity: { type: 'integer', description: 'TOTAL quantity wanted of this item with these options. Repeating an item already in the cart updates its quantity.' },
+          quantity: { type: 'integer', description: 'TOTAL quantity wanted of this item with these options. Repeating an item already in the cart updates its quantity; 0 takes it off.' },
           options: { type: 'array', items: { type: 'string' }, description: 'Option codes like "3a".' },
         },
       },
@@ -46,14 +59,15 @@ export const RESPONSE_SCHEMA = {
       type: 'object',
       description: 'Newly learned details only; null for anything not mentioned in this message.',
       additionalProperties: false,
-      required: ['name', 'area', 'block', 'street', 'building', 'notes'],
+      required: ['name', 'phone', 'area', 'block', 'street', 'building', 'notes'],
       properties: {
         name: nullableString,
+        phone: { ...nullableString, description: 'A Kuwait mobile number the customer gave for this order (8 digits); null otherwise. Never their WhatsApp number unless they say it.' },
         area: nullableString,
         block: nullableString,
         street: nullableString,
         building: nullableString,
-        notes: { ...nullableString, description: 'Directions for the driver or special requests.' },
+        notes: { ...nullableString, description: 'Directions for the driver or special requests. This REPLACES the notes in ORDER DRAFT: when they add to earlier notes, give the earlier and the new ones together; null when nothing about notes was said.' },
       },
     },
     orderType: { type: ['string', 'null'], enum: ['DELIVERY', 'PICKUP', null] },
@@ -70,12 +84,32 @@ export const RESPONSE_SCHEMA = {
       type: ['integer', 'null'],
       description: 'With action "branch_location": the number from PICKUP BRANCHES of the branch whose location, map or pin they asked for; null for all branches or any other action. Never changes the order.',
     },
+    promoCode: {
+      type: ['string', 'null'],
+      description: 'A promo, discount or voucher code the customer gave in this message (the code from OFFERS when it matches one, else as they said it); the word REMOVE when they ask to take their code off; null otherwise.',
+    },
     action: { type: 'string', enum: ACTIONS },
     complaint: {
       type: ['string', 'null'],
       description: 'With action "complaint": the problem as the customer described it, in their words; null if they have not described it yet.',
     },
   },
+};
+
+/**
+ * An item's options in their groups, the way the website's own item sheet reads them: a group is required when any
+ * of its options is, and takes as many picks as the largest "maxSelect" among them (one when none is set).
+ */
+export const optionGroups = (options) => {
+  const groups = new Map();
+  for (const option of options || []) {
+    if (!groups.has(option.groupEn)) groups.set(option.groupEn, { name: option.groupEn, nameAr: option.groupAr || null, required: false, limit: 1, options: [] });
+    const group = groups.get(option.groupEn);
+    group.required = group.required || Boolean(option.isRequired);
+    group.limit = Math.max(group.limit, Math.round(Number(option.maxSelect)) || 1);
+    group.options.push(option);
+  }
+  return [...groups.values()];
 };
 
 const optionCode = (itemNo, index) => `${itemNo}${String.fromCharCode(97 + index)}`;
@@ -96,16 +130,11 @@ export const buildCatalogue = (categories) => {
       const flags = [item.isFeatured && 'popular', item.isTopRated && 'top rated'].filter(Boolean).join(', ');
       let line = `[${no}] ${item.nameEn}${item.nameAr ? ` / ${item.nameAr}` : ''} — ${money(item.price)}${flags ? ` (${flags})` : ''}`;
       if (item.descriptionEn) line += `\n    ${item.descriptionEn}`;
-      const groups = new Map();
-      for (const option of options) {
-        if (!groups.has(option.groupEn)) groups.set(option.groupEn, { required: Boolean(option.isRequired), ar: option.groupAr, options: [] });
-        groups.get(option.groupEn).options.push(option);
-      }
-      for (const [group, meta] of groups) {
-        const choices = meta.options
+      for (const group of optionGroups(options)) {
+        const choices = group.options
           .map((o) => `${o.code}=${o.nameEn}${o.nameAr ? `/${o.nameAr}` : ''}${Number(o.extraPrice) > 0 ? ` +${money(o.extraPrice)}` : ''}`)
           .join(', ');
-        line += `\n    ${meta.required ? 'REQUIRED' : 'optional'} ${group}${meta.ar ? ` / ${meta.ar}` : ''}: ${choices}`;
+        line += `\n    ${group.required ? 'REQUIRED' : 'optional'} ${group.name}${group.nameAr ? ` / ${group.nameAr}` : ''}${group.limit > 1 ? ` (up to ${group.limit})` : ''}: ${choices}`;
       }
       lines.push(line);
     }
@@ -165,6 +194,8 @@ export const missingForOrder = (session, settings, branches = [], zones = []) =>
   const missing = [];
   if (!session.cart?.length) missing.push('items');
   if (!session.customer?.name) missing.push('name');
+  // The website takes Kuwait numbers only: a customer writing from a foreign WhatsApp number gives a local one.
+  if (session.phone && !kuwaitMobile(session.phone) && !kuwaitMobile(session.customer?.phone)) missing.push('phone');
   const pickupAllowed = settings.pickupEnabled === 'true';
   const deliveryAllowed = settings.deliveryEnabled !== 'false';
   const orderType = session.orderType || (deliveryAllowed ? 'DELIVERY' : pickupAllowed ? 'PICKUP' : 'DELIVERY');
@@ -191,24 +222,41 @@ const branchLines = (branches, status) =>
     })
     .join('\n');
 
-/** Delivery zones for the prompt: the only areas delivered to, with branch, open status, fee, minimum and ETA. */
-const zoneLines = (zones, settings) =>
-  zones
-    .map((z) => {
-      const ar = z.nameAr ? ` / ${z.nameAr}` : '';
-      const open = z.branch?.openNow !== false;
-      const opens = z.branch?.nextOpen?.time ? `, opens ${z.branch.nextOpen.time}` : '';
-      return `- ${z.nameEn}${ar} — served by ${z.branch?.nameEn || 'a branch'}, ${open ? 'OPEN now' : `CLOSED now${opens}`}, delivery fee ${money(z.deliveryFee ?? settings.deliveryFee ?? 0)}, minimum ${money(z.minimumOrder ?? settings.minimumOrder ?? 0)}${z.etaMinutes ? `, ~${z.etaMinutes} min` : ''}`;
+/**
+ * Delivery zones for the prompt: the only areas delivered to. Areas that share a branch, its open status, the fee,
+ * the minimum and the ETA are listed together under those terms, written once: a restaurant has a hundred areas and
+ * a handful of terms, and repeating the terms on every area made this list nearly half of each request to the model.
+ * A block with its own fee is named beside its area.
+ */
+const zoneLines = (zones, settings) => {
+  const groups = new Map();
+  for (const z of zones) {
+    const open = z.branch?.openNow !== false;
+    const opens = z.branch?.nextOpen?.time ? `, opens ${z.branch.nextOpen.time}` : '';
+    const terms = `served by ${z.branch?.nameEn || 'a branch'}, ${open ? 'OPEN now' : `CLOSED now${opens}`}, delivery fee ${money(z.deliveryFee ?? settings.deliveryFee ?? 0)}, minimum ${money(z.minimumOrder ?? settings.minimumOrder ?? 0)}${z.etaMinutes ? `, ~${z.etaMinutes} min` : ''}`;
+    const blocks = (Array.isArray(z.blockFees) ? z.blockFees : []).map((row) => `block ${row.block}: ${money(row.fee)}`).join(', ');
+    const area = `${z.nameEn}${z.nameAr ? ` / ${z.nameAr}` : ''}${blocks ? ` (${blocks})` : ''}`;
+    groups.set(terms, [...(groups.get(terms) || []), area]);
+  }
+  return [...groups].map(([terms, areas]) => `- Areas ${terms}: ${areas.join('; ')}`).join('\n');
+};
+
+/** Running promo codes for the prompt: the code, what it gives and from which order amount. */
+const promotionLines = (promotions) =>
+  promotions
+    .map((p) => {
+      const gives = p.type === 'FREE_DELIVERY' ? 'free delivery' : p.type === 'PERCENT' ? `${Number(p.value)}% off${p.maxDiscount != null ? ` (at most ${money(p.maxDiscount)})` : ''}` : `${money(p.value)} off`;
+      return `- ${p.code}: ${gives}${Number(p.minOrder) > 0 ? ` on orders of ${money(p.minOrder)} or more` : ''}${p.titleAr ? ` / ${p.titleAr}` : ''}`;
     })
     .join('\n');
 
-export const systemPrompt = ({ settings, catalogue, session, restaurantName, onlinePayment = false, viaWebsite = false, branches = [], branchStatus = () => ({ open: true }), zones = [] }) => {
+export const systemPrompt = ({ settings, catalogue, session, restaurantName, onlinePayment = false, viaWebsite = false, branches = [], branchStatus = () => ({ open: true }), zones = [], promotions = null }) => {
   const isOpen = settings.isOpen !== 'false';
   const { missing, orderType } = missingForOrder(session, settings, branches, zones);
   const chosenBranch = branches.find((b) => b.id === session.pickupLocationId);
   const zone = zones.length && session.customer?.area ? matchZone(session.customer.area, zones) : null;
   const deliveryAreas = zones.length
-    ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead; still add the items they asked for to the cart, so they do not have to repeat them. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones.\n`
+    ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch; areas are separated by ";" and written English / Arabic)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead; still add the items they asked for to the cart, so they do not have to repeat them. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones.\n`
     : '';
   const payments = allowedPaymentMethods(settings, onlinePayment, viaWebsite);
   const paymentRule = !payments.length
@@ -216,9 +264,16 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
     : payments.length === 1 && payments[0] === 'ONLINE'
       ? `Payment: ONLINE only (${PAYMENT_LABELS.ONLINE}). It is already chosen, so do not ask how they want to pay, and never offer cash or card on delivery. If they ask to pay cash or by card on delivery, still put CASH or CARD in "paymentMethod" (the order summary then tells them it is not available) and say in a few words that payment is by link only. The system sends the payment link after the order is placed.`
       : `Payment options: ${payments.map((m) => `${m} (${PAYMENT_LABELS[m]})`).join(', ')}${onlinePayment ? ' — recommend ONLINE first; the system sends the payment link after the order is placed.' : '.'}`;
+  // null = promo codes are off on WhatsApp; a list (even empty) = on.
+  const offers =
+    promotions === null
+      ? ''
+      : `\nOFFERS (promo codes)\n${promotions.length ? promotionLines(promotions) : '(no promo code is running right now)'}\n- When the customer gives a promo, discount or voucher code, put it in "promoCode" (the code from this list when it matches one, even loosely spoken or spelled). The system checks it and tells the customer the result right after your reply, and the order summary shows the discount, so never confirm, refuse or calculate a code yourself. Mention these codes only when the customer asks about offers, discounts or the delivery fee; never push them, and never invent a code.\n`;
   const c = session.customer || {};
   const known = [
     c.name && `name: ${c.name}`,
+    kuwaitMobile(c.phone) && `contact number: ${kuwaitMobile(c.phone)}`,
+    session.promoCode && `promo code: ${session.promoCode}`,
     c.area && `area: ${c.area}`,
     c.block && `block: ${c.block}`,
     c.street && `street: ${c.street}`,
@@ -231,6 +286,8 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
     zone && `delivery area: ${zone.nameEn} (served by ${zone.branch?.nameEn || 'a branch'})`,
   ].filter(Boolean);
   const pickup = settings.pickupEnabled === 'true';
+  const delivery = settings.deliveryEnabled !== 'false' || !pickup;
+  const hours = String(settings.workingHours || '').trim() || 'not listed';
   const pickupBranches =
     pickup && branches.length
       ? `\nPICKUP BRANCHES (the customer collects the order; no address needed)\n${branchLines(branches, branchStatus)}\n- If the customer wants pickup, ask which branch unless ORDER DRAFT already has one (name the open ones briefly); put the chosen branch number in "pickupBranch" and set "orderType" to PICKUP. Match names loosely in Arabic or English ("الجهراء" = Al Jahra, "صباح الأحمد" = Sabah Al Ahmed). A pickup order needs NO address: once they choose pickup, never ask for area, block, street or building, even if "Still missing" below lists them (it was worked out before this message). A CLOSED branch cannot take the order now: say when it opens and suggest an open branch or delivery. They can also tap "Pickup branches" in the main menu.\n`
@@ -251,11 +308,12 @@ SELLING
 - Use catalogue numbers and option codes; never state a price that is not in the catalogue. After adding, confirm what was added and the cart subtotal, then ask if they want anything else or to complete the order.
 - "remove" takes cart line numbers from CURRENT CART.
 - You CAN show photos: put up to 3 catalogue numbers in "photos" when the customer asks to see items, asks for pictures, or asks what something looks like. The photos arrive with the item name and price, so keep your reply short. Never say you cannot show pictures.
-- Items in CURRENT CART are already added. Never put them in "add" again just to confirm them. Only when the customer changes how many they want, send the item with the new TOTAL quantity.
+- Items in CURRENT CART are already added. Never put them in "add" again just to confirm them. Only when the customer changes how many they want, send the item with the new TOTAL quantity. To change the options of an item already in the cart, put its line in "remove" and "add" it again with the options they now want.
 
 COMPLETING THE ORDER
 - When the customer is done, collect whatever is still missing, one or two questions at a time, and record it in "customer", "orderType" and "paymentMethod" (only what was said in this message; null otherwise).
-- ${pickup ? 'Delivery and pickup are both offered; ask which they prefer if unknown.' : 'Delivery only.'} Delivery needs area, block, street and building.
+- ${pickup && delivery ? 'Delivery and pickup are both offered; ask which they prefer if unknown.' : pickup ? 'Pickup only: we do not deliver right now, so never ask for an address; say so kindly if they ask for delivery.' : 'Delivery only.'}${delivery ? ' Delivery needs area, block, street and building.' : ''}
+- If "Still missing" lists "phone", the customer is writing from a number outside Kuwait: ask for a Kuwait mobile number (8 digits) the restaurant can call about the order, and put it in "customer.phone". Otherwise never ask for a phone number: we already have it.
 - Customers may share a WhatsApp location pin (it appears as "[Shared a map location …]"). Thank them; the pin goes to the driver. Take area/block/street/building from the pin's address text when it contains them, and still ask for anything missing. ${paymentRule}
 - When everything is known and the customer wants to finish, set action "place_order". The system then shows the customer the exact order from CURRENT CART with the total and asks them to confirm, so do not list the items or prices yourself in that reply. When the customer confirms (yes, إي، تمام، أكد), set "place_order" again and the order is placed. Never claim an order is placed or paid yourself — the system confirms it with an order number and sends the payment link.
 - Once an order is placed the kitchen is notified automatically and the customer receives updates here when it is being prepared, ready, out for delivery and delivered; if asked, say so.
@@ -269,14 +327,14 @@ COMPLETING THE ORDER
 - With any of these actions (show_menu, browse_menu, branch_location, payment_link, complaint, order_status, human) the system adds its own message right after your reply. So your reply is ONE short lead-in that fits it, e.g. "حاضر، تفضل" / "Sure, here you go" or a one-line apology. Never ask for an order number (the system finds their latest order), never ask them to describe a complaint they already described, and never say you will handle something yourself that the system passes to the team.
 - "[Sent a cart from the WhatsApp catalogue: …]", "[Sent a cart from the menu page: …]" or "[Picked in the WhatsApp order form: …]" means the customer chose items and quantities on a WhatsApp screen and sent them. Those items are ALREADY in CURRENT CART: never put them in "add". Thank them in one short sentence, then ask for what is still missing; if nothing is missing, set "place_order".
 - Always use "payment_link" when they ask for the link, even if no order is placed yet; the system knows what to do.
-${isOpen ? '' : `- The restaurant is CLOSED now (hours: ${settings.workingHours}). Take items into the cart if they like, but explain the order can only be placed during working hours.\n`}
+${isOpen ? '' : `- The restaurant is CLOSED now (hours: ${hours}). Take items into the cart if they like, but explain the order can only be placed during working hours.\n`}
 RESTAURANT
-- Working hours: ${settings.workingHours}. Delivery fee: ${money(settings.deliveryFee || 0)}. Minimum order: ${money(settings.minimumOrder || 0)}.${Number(settings.serviceChargePercent) > 0 ? ` Service charge: ${settings.serviceChargePercent}%.` : ''}
-${pickupBranches}${deliveryAreas}
+- Working hours: ${hours}. Delivery fee: ${money(settings.deliveryFee || 0)}. Minimum order: ${money(settings.minimumOrder || 0)}.${Number(settings.serviceChargePercent) > 0 ? ` Service charge: ${settings.serviceChargePercent}%.` : ''}
+${pickupBranches}${deliveryAreas}${offers}
 CURRENT CART
 ${describeCart(session.cart, catalogue)}
 
-ORDER DRAFT (${!session.orderType && pickup && settings.deliveryEnabled !== 'false' ? 'delivery or pickup not chosen yet — ask' : orderType === 'PICKUP' ? `PICKUP${chosenBranch ? ` from ${chosenBranch.nameEn}` : ''} — collected by the customer, NO address needed` : orderType}${pickup ? '' : ', delivery only'})
+ORDER DRAFT (${!session.orderType && pickup && delivery ? 'delivery or pickup not chosen yet — ask' : orderType === 'PICKUP' ? `PICKUP${chosenBranch ? ` from ${chosenBranch.nameEn}` : ''} — collected by the customer, NO address needed` : orderType}${pickup ? (delivery ? '' : ', pickup only') : ', delivery only'})
 ${known.length ? known.join('\n') : '(nothing collected yet)'}
 Still missing: ${missing.length ? missing.join(', ') : 'nothing — ready to place'}
 
@@ -295,19 +353,32 @@ export const applyCartChanges = (cart, result, catalogue) => {
   for (const add of result.add || []) {
     const entry = catalogue.items.find((c) => c.no === add.item);
     if (!entry) continue;
-    const quantity = Math.min(20, Math.max(1, Math.round(Number(add.quantity) || 1)));
+    const asked = Math.round(Number(add.quantity));
+    const quantity = Math.min(20, Math.max(1, asked || 1));
     const chosen = (add.options || []).map((code) => entry.options.find((o) => o.code === code)).filter(Boolean);
-    const requiredGroups = [...new Set(entry.options.filter((o) => o.isRequired).map((o) => o.groupEn))];
-    const unmet = requiredGroups.filter((group) => !chosen.some((o) => o.groupEn === group));
+    const groups = optionGroups(entry.options);
+    // "0 of it" is the customer taking the item off: its line goes (the one with these options, or the only line
+    // of that item), and nothing is added in its place. It used to be read as one.
+    if (asked <= 0) {
+      const wantedKey = chosen.map((o) => o.id).sort().join(',');
+      const ofItem = next.filter((l) => l.menuItemId === entry.item.id);
+      const gone = ofItem.find((l) => [...(l.optionIds || [])].sort().join(',') === wantedKey) || (ofItem.length === 1 ? ofItem[0] : null);
+      if (gone) next.splice(next.indexOf(gone), 1);
+      continue;
+    }
+    const unmet = groups.filter((group) => group.required && !chosen.some((o) => o.groupEn === group.name)).map((group) => group.name);
     if (unmet.length) {
       missingOptions.push({ entry, groups: unmet });
       continue;
     }
+    // As many picks per group as the restaurant allows (one unless it says more); extra ones are left out.
     const optionIds = [];
-    const seen = new Set();
+    const picked = new Map();
     for (const option of chosen) {
-      if (seen.has(option.groupEn)) continue;
-      seen.add(option.groupEn);
+      const count = picked.get(option.groupEn) || 0;
+      const limit = groups.find((group) => group.name === option.groupEn)?.limit || 1;
+      if (optionIds.includes(option.id) || count >= limit) continue;
+      picked.set(option.groupEn, count + 1);
       optionIds.push(option.id);
     }
     // The model tends to repeat an item on later turns; the same item with the same options sets the line's
@@ -329,7 +400,13 @@ export const applyCartChanges = (cart, result, catalogue) => {
 export const applyCustomerDetails = (session, result, options = {}) => {
   const customer = { ...session.customer };
   for (const [key, value] of Object.entries(result.customer || {})) {
-    if (typeof value === 'string' && value.trim()) customer[key] = value.trim();
+    if (typeof value !== 'string' || !value.trim()) continue;
+    // Only a real Kuwait number is kept; anything else stays missing and is asked for again.
+    if (key === 'phone') {
+      if (kuwaitMobile(value)) customer.phone = kuwaitMobile(value);
+      continue;
+    }
+    customer[key] = value.trim();
   }
   session.customer = customer;
   if (result.orderType) session.orderType = result.orderType;
@@ -357,8 +434,8 @@ export const missingOptionsNote = (lang, missingOptions) =>
     .join('\n\n');
 
 const FIELD_LABELS = {
-  en: { items: 'something to order', orderType: 'delivery or pickup', name: 'your name', area: 'your area', block: 'block', street: 'street', building: 'building/house number', pickupBranch: 'which branch you will pick up from', deliveryArea: 'an area we deliver to', paymentMethod: 'how you want to pay' },
-  ar: { items: 'طلبك', orderType: 'توصيل ولا استلام من الفرع', name: 'اسمك', area: 'المنطقة', block: 'القطعة', street: 'الشارع', building: 'رقم المنزل/البناية', pickupBranch: 'أي فرع تبي تستلم منه', deliveryArea: 'منطقة نوصل لها', paymentMethod: 'طريقة الدفع' },
+  en: { items: 'something to order', orderType: 'delivery or pickup', name: 'your name', phone: 'a Kuwait mobile number (8 digits) we can call about the order', area: 'your area', block: 'block', street: 'street', building: 'building/house number', pickupBranch: 'which branch you will pick up from', deliveryArea: 'an area we deliver to', paymentMethod: 'how you want to pay' },
+  ar: { items: 'طلبك', orderType: 'توصيل ولا استلام من الفرع', name: 'اسمك', phone: 'رقم موبايل كويتي (8 أرقام) نتواصل معك عليه', area: 'المنطقة', block: 'القطعة', street: 'الشارع', building: 'رقم المنزل/البناية', pickupBranch: 'أي فرع تبي تستلم منه', deliveryArea: 'منطقة نوصل لها', paymentMethod: 'طريقة الدفع' },
 };
 
 export const missingFieldsNote = (lang, missing) => {

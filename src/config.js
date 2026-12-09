@@ -14,6 +14,8 @@ export const config = {
     enabled: process.env.MENU_PAGE !== 'false',
     secret: process.env.MENU_LINK_SECRET || '',
   },
+  // Promo codes from the website's offers: applied when a customer gives one. false turns them off on WhatsApp.
+  promoCodes: process.env.PROMO_CODES !== 'false',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
   mdawra: {
     apiUrl: (process.env.MDAWRA_API_URL || 'http://localhost:4000/api').replace(/\/$/, ''),
@@ -65,6 +67,13 @@ export const config = {
     // Off by default: the restaurant prefers text replies; voice notes are still understood.
     voiceReplies: bool(process.env.VOICE_REPLIES, false),
     historyLimit: Number(process.env.HISTORY_LIMIT || 16),
+  },
+  // Every message can cost an OpenAI transcription and a chat call: these keep a stuck client or a flood from one
+  // number from running up the bill. A whole order is usually 10–25 messages, so 60 an hour never stops a customer.
+  limits: {
+    messagesPerHour: Number(process.env.MESSAGES_PER_HOUR || 60),
+    // WhatsApp voice notes are about 2 KB a second: 1 MB is some eight minutes, far longer than any order.
+    maxVoiceBytes: Number(process.env.MAX_VOICE_KB || 1024) * 1024,
   },
 };
 

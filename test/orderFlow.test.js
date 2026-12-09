@@ -106,11 +106,12 @@ test('the form answers are added to the cart together and the agent carries on w
   Object.assign(sessions.get(PHONE), { greeted: true, cart: [{ menuItemId: 'item-cola', quantity: 1, optionIds: [] }] });
   modelTurns.push(turn('Got it! Delivery or pickup?'));
   await handleInbound({ phone: PHONE, text: '', flowReply: { flow_token: 'menu-1', q_item_shawarma: '2', q_item_cola: '4' } });
-  assert.deepEqual(sessions.get(PHONE).cart, [
-    { menuItemId: 'item-cola', quantity: 4, optionIds: [] },
-    { menuItemId: 'item-shawarma', quantity: 2, optionIds: [] },
-  ]);
-  assert.equal(prompts[0].messages.at(-1).content, '[Picked in the WhatsApp order form: 2 × Chicken Shawarma, 4 × Cola]');
+  // The form has no place for the shawarma's required sauce: it is not added until the customer has chosen one.
+  assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-cola', quantity: 4, optionIds: [] }]);
+  assert.equal(
+    prompts[0].messages.at(-1).content,
+    '[Picked in the WhatsApp order form: 4 × Cola] [Also wanted, NOT in the cart yet because an option must be chosen first: 2 × Chicken Shawarma. Ask which option they want.]',
+  );
   assert.match(prompts[0].messages[0].content, /Picked in the WhatsApp order form/);
   assert.equal(sentTexts(calls).at(-1).text, 'Got it! Delivery or pickup?');
 });

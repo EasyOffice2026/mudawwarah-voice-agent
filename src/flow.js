@@ -11,6 +11,7 @@ import { getBranches, getZones, isBranchOpen, todaysHours, nextOpening, branchNa
 import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js';
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
 import { branchPin, mapsSearchUrl } from './branchLocations.js';
+import { quote, findPromotion } from './pricing.js';
 import {
   RESPONSE_SCHEMA,
   money,
@@ -24,6 +25,8 @@ import {
   applyCustomerDetails,
   missingOptionsNote,
   missingFieldsNote,
+  kuwaitMobile,
+  optionGroups,
 } from './agent.js';
 
 const RESTAURANT_NAME = 'Mudawwarah';
@@ -57,10 +60,94 @@ const settlePaymentMethod = (session, settings) => {
   if (!session.paymentMethod && allowed.length === 1) [session.paymentMethod] = allowed;
 };
 
+/**
+ * Keeps the order to a way of ordering the restaurant offers: with pickup or delivery switched off on the website,
+ * the other one is the order type, whatever was said earlier (the website would refuse the order otherwise).
+ */
+const settleOrderType = (session, settings) => {
+  const pickup = settings.pickupEnabled === 'true';
+  const delivery = settings.deliveryEnabled !== 'false';
+  if (pickup === delivery) {
+    // Both off is the website's own state to refuse; delivery is assumed, as before pickup existed.
+    if (!pickup && session.orderType === 'PICKUP') session.orderType = null;
+    return;
+  }
+  const only = pickup ? 'PICKUP' : 'DELIVERY';
+  if (session.orderType !== only) {
+    session.orderType = only;
+    if (only === 'DELIVERY') session.pickupLocationId = null;
+  }
+};
+
+/** Whether a cart line has a choice in every group its item requires one from. */
+const hasRequiredOptions = (line, entry) =>
+  optionGroups(entry.options).every((group) => !group.required || group.options.some((o) => (line.optionIds || []).includes(o.id)));
+
+/**
+ * Takes out of the cart what can no longer be ordered: an item that left the menu or sold out since it was added,
+ * and an option the item no longer has. True when anything went, so the customer is told and shown the order again
+ * (the website would refuse the order, and the summary would have left the item out without a word).
+ */
+const dropUnavailable = (session, catalogue) => {
+  let changed = false;
+  const kept = [];
+  for (const line of session.cart || []) {
+    const entry = catalogue.items.find((c) => c.item.id === line.menuItemId);
+    const optionIds = entry ? (line.optionIds || []).filter((id) => entry.options.some((o) => o.id === id)) : [];
+    if (!entry || !hasRequiredOptions({ optionIds }, entry)) {
+      changed = true;
+      continue;
+    }
+    if (optionIds.length !== (line.optionIds || []).length) {
+      changed = true;
+      line.optionIds = optionIds;
+    }
+    kept.push(line);
+  }
+  if (changed) {
+    session.cart = kept;
+    session.awaitingConfirmation = false;
+  }
+  return changed;
+};
+
+/** Promo codes running on the website; none when they are switched off here, the website has none, or it did not answer. */
+const getPromotions = async () => {
+  if (!config.promoCodes) return [];
+  try {
+    const promotions = await mdawra.getPromotions();
+    return Array.isArray(promotions) ? promotions : [];
+  } catch (error) {
+    if (error.status !== 404) console.error('[promo] could not load the promo codes', error.message);
+    return [];
+  }
+};
+
 /** Everything an order decision needs from the website, loaded together (each piece is cached). */
 const loadStore = async () => {
-  const [categories, settings, branches, zones] = await Promise.all([mdawra.getMenu(), mdawra.getSettings(), getBranches(), getZones()]);
-  return { categories, settings, branches, zones };
+  const [categories, settings, branches, zones, promotions] = await Promise.all([mdawra.getMenu(), mdawra.getSettings(), getBranches(), getZones(), getPromotions()]);
+  return { categories, settings, branches, zones, promotions };
+};
+
+/**
+ * What the order comes to, the way the website will charge it: the block's own delivery fee where the area has one,
+ * and the customer's promo code. `promotion` is null when they gave no code or it is no longer running.
+ */
+const priceOrder = (session, settings, catalogue, zone, orderType, promotions = []) => {
+  const promotion = session.promoCode ? findPromotion(session.promoCode, promotions) : null;
+  const { subtotal } = priceCart(session.cart, catalogue);
+  return { promotion, pricing: quote({ subtotal, orderType, zone, block: session.customer?.block, settings, promotion }) };
+};
+
+/** The restaurant's own phone number (from its website settings) and whether a team number gets alerts here. */
+const teamContact = async () => {
+  let contact = null;
+  try {
+    contact = String((await mdawra.getSettings()).contactPhone || '').trim() || null;
+  } catch {
+    contact = null;
+  }
+  return { contact, alerted: orders.teamIsAlerted() };
 };
 
 /** The pickup branch the customer chose, when the order is for pickup. */
@@ -76,6 +163,7 @@ const orderBlocker = (session, settings, catalogue, branches = [], zones = []) =
   if (settings.isOpen === 'false') return copy.closed(settings.workingHours);
   if (!paymentChoices(settings).length) return copy.noPaymentNow;
   settlePaymentMethod(session, settings);
+  settleOrderType(session, settings);
   // An area outside every zone gets a clear "not yet" (and the list), rather than "I still need an area".
   if (session.orderType === 'DELIVERY' && zones.length && session.customer?.area && !deliveryZone(session, zones)) {
     return copy.areaNotCovered(session.customer.area, zones.map((z) => zoneName(z, session.lang)));
@@ -97,24 +185,35 @@ const orderBlocker = (session, settings, catalogue, branches = [], zones = []) =
  * Shows the customer exactly what will reach the kitchen — built from the real
  * cart, not the model's memory — and waits for them to confirm it.
  */
-export const reviewOrder = (session, settings, catalogue, branches = [], zones = []) => {
+export const reviewOrder = (session, settings, catalogue, branches = [], zones = [], promotions = []) => {
+  const copy = t(session.lang);
+  const dropped = dropUnavailable(session, catalogue) ? `${copy.someUnavailable}\n\n` : '';
   const blocker = orderBlocker(session, settings, catalogue, branches, zones);
-  if (blocker) return blocker;
+  if (blocker) return `${dropped}${blocker}`;
   const { orderType } = missingForOrder(session, settings, branches, zones);
   const branch = chosenBranch(session, branches);
   const zone = deliveryZone(session, zones);
+  const { promotion, pricing } = priceOrder(session, settings, catalogue, zone, orderType, promotions);
+  // A code that stopped running since the customer gave it is taken off and said so, never dropped in silence.
+  let ended = null;
+  if (session.promoCode && !promotion) {
+    ended = copy.promoInvalid(session.promoCode);
+    session.promoCode = null;
+  }
   session.awaitingConfirmation = true;
-  return t(session.lang).reviewOrder({
+  const review = copy.reviewOrder({
     cart: describeCart(session.cart, catalogue, session.lang),
     // The area is kept under its English name for the website; the customer reads it in their own language.
     customer: zone ? { ...session.customer, area: zoneName(zone, session.lang) } : session.customer,
     orderType,
-    deliveryFee: Number(zone?.deliveryFee ?? settings.deliveryFee ?? 0),
+    pricing,
+    promo: promotion ? { code: promotion.code } : null,
     paymentMethod: session.paymentMethod,
     paymentRefused: session.paymentRefused || null,
     hasPin: Boolean(session.location),
     branch: branch ? { name: branchName(branch, session.lang), prep: branch.prepMinutes || 15 } : null,
   });
+  return `${dropped}${ended ? `${ended}\n\n` : ''}${review}`;
 };
 
 const confirmButtons = (lang) => [
@@ -124,7 +223,7 @@ const confirmButtons = (lang) => [
 
 /** Everything the customer confirmed; any change after the review needs a new review. */
 const orderSnapshot = (session) =>
-  JSON.stringify([session.cart, session.customer, session.orderType, session.paymentMethod, session.location, session.pickupLocationId]);
+  JSON.stringify([session.cart, session.customer, session.orderType, session.paymentMethod, session.location, session.pickupLocationId, session.promoCode || null]);
 
 /** Photo messages for the catalogue numbers the agent picked (max 3), captioned with name and price. */
 const photosFor = (numbers, catalogue, lang) =>
@@ -138,20 +237,39 @@ const photosFor = (numbers, catalogue, lang) =>
  * Places the order through the Mdawra API and, for online payment, sends the
  * link. Returns the text to show the customer.
  */
-export const placeOrder = async (session, settings, catalogue, branches = [], zones = []) => {
+export const placeOrder = async (session, settings, catalogue, branches = [], zones = [], promotions = []) => {
   const copy = t(session.lang);
+  // Something in the cart left the menu since the summary: the customer confirmed an order that no longer exists,
+  // so they get the summary of what is left (it says what went) and confirm that one.
+  if (dropUnavailable(session, catalogue)) {
+    return `${copy.someUnavailable}\n\n${reviewOrder(session, settings, catalogue, branches, zones, promotions)}`;
+  }
   const blocker = orderBlocker(session, settings, catalogue, branches, zones);
   if (blocker) return blocker;
   const { orderType } = missingForOrder(session, settings, branches, zones);
   const branch = chosenBranch(session, branches);
   const zone = deliveryZone(session, zones);
+  // The code travels only when it changes this order: the website refuses an order whose code does not apply.
+  const { promotion, pricing } = priceOrder(session, settings, catalogue, zone, orderType, promotions);
+  // The code stopped running between the summary and the confirmation: the customer saw a total with it, so
+  // nothing is placed. They get the summary again without the code and confirm that one.
+  if (session.promoCode && !promotion) {
+    session.awaitingConfirmation = false;
+    return reviewOrder(session, settings, catalogue, branches, zones, promotions);
+  }
+  const promoCode = promotion && pricing.promoApplied ? promotion.code : undefined;
 
   const c = session.customer;
+  // The website takes Kuwait numbers: a customer on a foreign WhatsApp number gave a local one, and the kitchen
+  // still gets the WhatsApp number in the notes.
+  const ownNumber = kuwaitMobile(session.phone);
+  const notes = [c.notes, ownNumber ? null : `WhatsApp: +${session.phone}`].filter(Boolean).join(' | ');
   let order;
   try {
     order = await mdawra.createOrder({
       customerName: c.name,
-      customerPhone: session.phone,
+      customerPhone: ownNumber ? session.phone : c.phone || session.phone,
+      promoCode,
       orderType,
       address: orderType === 'DELIVERY' ? composeAddress(c) : undefined,
       area: zone ? zone.nameEn : c.area,
@@ -159,7 +277,7 @@ export const placeOrder = async (session, settings, catalogue, branches = [], zo
       block: c.block,
       street: c.street,
       building: c.building,
-      notes: c.notes || undefined,
+      notes: notes || undefined,
       deliveryLat: orderType === 'DELIVERY' && session.location ? session.location.lat : undefined,
       deliveryLng: orderType === 'DELIVERY' && session.location ? session.location.lng : undefined,
       pickupLocationId: branch ? branch.id : undefined,
@@ -171,8 +289,20 @@ export const placeOrder = async (session, settings, catalogue, branches = [], zo
     });
   } catch (error) {
     console.error('[flow] order creation failed', error.message);
+    // The website refused the code (it ended a moment ago): the order goes back to the customer without it, to
+    // confirm at the price they now see. It is never placed at a total they were not shown.
+    if (promoCode && (error.status === 404 || error.status === 422) && /code/i.test(error.message)) {
+      session.promoCode = null;
+      session.awaitingConfirmation = false;
+      mdawra.clearCache('promotions');
+      return `${copy.promoEnded(promoCode)}\n\n${reviewOrder(session, settings, catalogue, branches, zones, [])}`;
+    }
     // 502: the website could not open its payment page, and cancelled the order it had just made.
     if (error.status === 502 && payment.viaWebsite()) return copy.paymentPageDown;
+    // No answer in time: the website may still have placed the order, so "try again" would risk a second one.
+    if (mdawra.timedOut(error)) return copy.orderUnsure(String(settings.contactPhone || '').trim() || null);
+    // 409: something the menu here did not know yet (sold out, branch closed). The next message reads it fresh.
+    if (error.status === 409) mdawra.clearCache();
     return error.status === 409 || error.status === 422 ? error.message : copy.orderFailed;
   }
 
@@ -236,8 +366,9 @@ const orderStatus = async (session) => {
   try {
     const order = await mdawra.trackOrder(session.lastOrderId);
     return copy.lastOrderStatus(order.orderNumber, order.status);
-  } catch {
-    return copy.noOrders;
+  } catch (error) {
+    // Only "no such order" means there is none; a website that did not answer is said as that.
+    return error.status === 404 ? copy.noOrders : copy.statusUnavailable;
   }
 };
 
@@ -384,7 +515,9 @@ const paymentLinkReply = async (session) => {
   if (payment.viaWebsite()) {
     // The website made the link together with the order, so the same link is sent again. An order placed to be
     // paid on delivery cannot be switched: its payment page would have to come from the website.
-    if (!payment.isOnlinePaymentEnabled(await mdawra.getSettings())) return copy.onlinePaymentOff;
+    // With the payment page off, "pay on delivery" is only said where the restaurant takes it.
+    const settings = await mdawra.getSettings();
+    if (!payment.isOnlinePaymentEnabled(settings)) return paymentChoices(settings).length ? copy.onlinePaymentOff : copy.noPaymentNow;
     const waiting = orders.forPhone(session.phone).find((o) => o.paidThroughWebsite && !o.paid && o.paymentUrl && !['DELIVERED', 'CANCELLED'].includes(o.status));
     if (waiting) return copy.payNow(waiting.orderNumber, waiting.total, waiting.paymentUrl);
   }
@@ -407,10 +540,10 @@ const paymentLinkReply = async (session) => {
     return copy.payNow(entry.orderNumber, entry.total, entry.paymentUrl);
   }
   if (session.cart?.length) {
-    const { categories, settings, branches, zones } = await loadStore();
+    const { categories, settings, branches, zones, promotions } = await loadStore();
     session.paymentMethod = 'ONLINE';
     session.awaitingConfirmation = false;
-    const text = reviewOrder(session, settings, buildCatalogue(categories), branches, zones);
+    const text = reviewOrder(session, settings, buildCatalogue(categories), branches, zones, promotions);
     return { text, buttons: session.awaitingConfirmation ? confirmButtons(session.lang) : null };
   }
   return copy.noOrderToPay;
@@ -420,13 +553,15 @@ const paymentLinkReply = async (session) => {
 const logComplaint = async (session, text) => {
   const record = orders.recordComplaint({ phone: session.phone, name: session.customer?.name || session.waName, orderNumber: session.lastOrderNumber, text });
   await orders.notifyKitchen(t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text));
-  return t(session.lang).complaintLogged(record.ref);
+  const { contact, alerted } = await teamContact();
+  return t(session.lang).complaintLogged(record.ref, contact, alerted);
 };
 
 const MENU_WORDS = /^(main menu|options|help|القائمة|قائمة|القائمة الرئيسية|مساعدة)[\s!.؟?]*$/i;
 const CATALOGUE_WORDS = /^(menu|the menu|catalog(ue)?|المنيو|منيو)[\s!.؟?]*$/i;
 // A short message that mentions the link ("link", "send link", "أبي الرابط", "ابي رابط الدفع لو سمحت").
-const asksForLink = (typed) => typed.split(/\s+/).length <= 6 && /(\blink\b|رابط|لينك|الرابط)/i.test(typed);
+// "رابط المنيو" / "menu link" asks for the menu, not for a payment link: that goes to the agent.
+const asksForLink = (typed) => typed.split(/\s+/).length <= 6 && /(\blink\b|رابط|لينك|الرابط)/i.test(typed) && !/(\bmenu\b|منيو|قائمة|موقع|location)/i.test(typed);
 const GREETING = /^(hi+|hello+|hey+|hala|salam|good (morning|evening)|السلام عليكم|سلام|هلا|هلا والله|هلا وغلا|مرحبا|مرحبًا|أهلا|اهلا|مساء الخير|صباح الخير)[\s!.,،؟?]*$/i;
 
 /** Taps on the main menu and the catalogue lists, plus the "menu" and "link" keywords. */
@@ -445,7 +580,8 @@ const handleMenu = async (session, { replyId, text }) => {
   }
   if (replyId === 'menu:team') {
     await orders.notifyKitchen(t('en').kitchenHuman(session.phone, 'Tapped "Talk to our team"'));
-    return copy.humanHandoff;
+    const { contact, alerted } = await teamContact();
+    return copy.humanHandoff(contact, alerted);
   }
   const category = /^cat:(.+):(\d+)$/.exec(replyId || '');
   if (category) return itemsMenu(session.lang, category[1], Number(category[2]));
@@ -458,12 +594,15 @@ const handleMenu = async (session, { replyId, text }) => {
 export const runAgent = async (session, text) => {
   const copy = t(session.lang);
   if (!isOpenAiConfigured()) return copy.aiUnavailable;
-  const { categories, settings, branches, zones } = await loadStore();
+  const { categories, settings, branches, zones, promotions } = await loadStore();
   const catalogue = buildCatalogue(categories);
   const onlinePayment = payment.isOnlinePaymentEnabled(settings);
   const viaWebsite = payment.viaWebsite();
-  // Before the model reads the order so far: with one way to pay there is nothing to ask the customer.
+  // Before the model reads the order so far: with one way to pay there is nothing to ask the customer, and the
+  // cart holds only what can still be ordered (its line numbers are what the model's "remove" refers to).
   settlePaymentMethod(session, settings);
+  settleOrderType(session, settings);
+  const droppedNote = dropUnavailable(session, catalogue) ? copy.someUnavailable : null;
 
   // The language of this message decides the reply, every time: carrying the last one over made an English
   // customer get Arabic after an Arabic address. System notes ("[Picked in the WhatsApp order form: …]") and
@@ -475,7 +614,7 @@ export const runAgent = async (session, text) => {
   let result;
   try {
     result = await openai.completeJson({
-      system: systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones }),
+      system: systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones, promotions: config.promoCodes ? promotions : null }),
       messages: session.history.map((h) => ({ role: h.role, content: h.content })),
       schema: RESPONSE_SCHEMA,
       schemaName: 'sales_turn',
@@ -492,6 +631,26 @@ export const runAgent = async (session, text) => {
   session.cart = cart;
   applyCustomerDetails(session, result, { onlinePayment, allowed: paymentChoices(settings) });
   applyBranchChoice(session, result, branches);
+  settleOrderType(session, settings);
+  // A promo code is checked here against the codes running on the website, and the customer is told the result in
+  // fixed words: the model never confirms or refuses a code itself. The word REMOVE takes the code off; an empty
+  // answer means no code was mentioned (a model writes "" for "nothing" now and then), so it changes nothing.
+  let promoNote = null;
+  const given = typeof result.promoCode === 'string' ? result.promoCode.trim() : '';
+  if (config.promoCodes && given) {
+    const promotion = findPromotion(given, promotions);
+    if (/^remove$/i.test(given)) {
+      if (session.promoCode) promoNote = t(session.lang).promoRemoved;
+      session.promoCode = null;
+    } else if (!promotion) {
+      promoNote = t(session.lang).promoInvalid(given);
+      // "Use code X and confirm": the code was refused, so the order is shown again rather than placed without it.
+      session.awaitingConfirmation = false;
+    } else if (session.promoCode !== promotion.code) {
+      session.promoCode = promotion.code;
+      promoNote = t(session.lang).promoAdded(promotion.code, (session.lang === 'ar' && promotion.titleAr) || promotion.titleEn || null);
+    }
+  }
   if (orderSnapshot(session) !== before) session.awaitingConfirmation = false;
   // This message gave the last missing detail: show the summary with Confirm / Change rather than letting the
   // model ask for something it no longer needs (it asked pickup customers for an address).
@@ -520,7 +679,9 @@ export const runAgent = async (session, text) => {
     flow = extra.flow || flow;
     cta = extra.cta || cta;
   };
+  if (droppedNote) parts.push(droppedNote);
   if (missingOptions.length) parts.push(missingOptionsNote(session.lang, missingOptions));
+  if (promoNote) parts.push(promoNote);
   switch (action) {
     case 'show_menu':
       list = mainMenu(session.lang).list;
@@ -566,11 +727,13 @@ export const runAgent = async (session, text) => {
     case 'order_status':
       parts.push(await orderStatus(session));
       break;
-    case 'human':
+    case 'human': {
       await orders.notifyKitchen(t('en').kitchenHuman(session.phone, text));
+      const { contact, alerted } = await teamContact();
       parts[0] = null;
-      parts.push(t(session.lang).humanHandoff);
+      parts.push(t(session.lang).humanHandoff(contact, alerted));
       break;
+    }
     case 'place_order':
       // First request shows the real order for a yes; only the confirmation afterwards places it.
       if (missingOptions.length) break;
@@ -578,9 +741,9 @@ export const runAgent = async (session, text) => {
       // contradict the real outcome — a summary, a missing detail, a closed branch or the minimum order.
       parts[0] = null;
       if (session.awaitingConfirmation) {
-        parts.push(await placeOrder(session, settings, catalogue, branches, zones));
+        parts.push(await placeOrder(session, settings, catalogue, branches, zones, promotions));
       } else {
-        parts.push(reviewOrder(session, settings, catalogue, branches, zones));
+        parts.push(reviewOrder(session, settings, catalogue, branches, zones, promotions));
         if (session.awaitingConfirmation) buttons = confirmButtons(session.lang);
       }
       break;
@@ -588,8 +751,9 @@ export const runAgent = async (session, text) => {
       break;
   }
   const reply = parts.filter(Boolean).join('\n\n');
-  // Remember what the customer actually saw, so the model does not build on a line that was replaced.
-  sessions.remember(session, 'assistant', parts[0] === result.reply ? result.reply : reply);
+  // Remember what the customer actually saw, so the model does not build on a line that was replaced. What the
+  // system said about a promo code or a sold-out item is kept with the model's own line, so it is not said twice.
+  sessions.remember(session, 'assistant', parts[0] === result.reply ? [result.reply, droppedNote, promoNote].filter(Boolean).join('\n\n') : reply);
   sessions.save(session);
   return { text: reply, buttons, list, productLists, flow, cta, locations, photos: photosFor(result.photos, catalogue, session.lang) };
 };
@@ -604,9 +768,9 @@ const handleOrderButton = async (session, replyId, title) => {
   }
   if (replyId === 'order:review') {
     // "Review my order" under a chosen branch: the order summary with Confirm / Change, or what is still missing.
-    const { categories, settings, branches, zones } = await loadStore();
+    const { categories, settings, branches, zones, promotions } = await loadStore();
     session.awaitingConfirmation = false;
-    const text = reviewOrder(session, settings, buildCatalogue(categories), branches, zones);
+    const text = reviewOrder(session, settings, buildCatalogue(categories), branches, zones, promotions);
     return { text, buttons: session.awaitingConfirmation ? confirmButtons(session.lang) : null };
   }
   if (replyId !== 'order:confirm') return null;
@@ -614,12 +778,12 @@ const handleOrderButton = async (session, replyId, title) => {
     // An old Confirm button, or the order changed since: show where the order stands instead of guessing.
     // Nothing in the cart means the order behind this button is already placed (a second tap): say how it stands.
     if (!session.cart?.length) return session.lastOrderId ? orderStatus(session) : null;
-    const { categories, settings, branches, zones } = await loadStore();
-    const text = reviewOrder(session, settings, buildCatalogue(categories), branches, zones);
+    const { categories, settings, branches, zones, promotions } = await loadStore();
+    const text = reviewOrder(session, settings, buildCatalogue(categories), branches, zones, promotions);
     return { text, buttons: session.awaitingConfirmation ? confirmButtons(session.lang) : null };
   }
-  const { categories, settings, branches, zones } = await loadStore();
-  const reply = await placeOrder(session, settings, buildCatalogue(categories), branches, zones);
+  const { categories, settings, branches, zones, promotions } = await loadStore();
+  const reply = await placeOrder(session, settings, buildCatalogue(categories), branches, zones, promotions);
   sessions.remember(session, 'user', title);
   sessions.remember(session, 'assistant', reply);
   return reply;
@@ -629,16 +793,49 @@ const handleOrderButton = async (session, replyId, title) => {
  * Post-delivery conversation: receipt confirmation → 1-5 rating → comments.
  * Returns null when the message is not part of that flow.
  */
-export const handleAfterSales = async (session, { text, replyId }) => {
+const RATING_WORDS = [
+  [1, /^(one|واحد|وحده|واحدة)$/],
+  [2, /^(two|اثنين|ثنتين|اثنان)$/],
+  [3, /^(three|ثلاث|ثلاثة|ثلاثه)$/],
+  [4, /^(four|اربع|أربع|اربعة|أربعة|اربعه)$/],
+  [5, /^(five|خمس|خمسة|خمسه)$/],
+];
+
+/**
+ * The 1–5 rating in a short answer ("5", "٤", "4/5", "five", "خمسة", "⭐⭐⭐⭐"), or null. A longer message that
+ * happens to hold a digit ("I want 2 burgers") is not a rating: it used to be recorded as one.
+ */
+export const ratingFrom = (text) => {
+  const said = String(text || '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .trim()
+    .toLowerCase();
+  if (!said || said.length > 24) return null;
+  const stars = (said.match(/⭐|★/g) || []).length;
+  if (stars >= 1 && stars <= 5 && !/\d/.test(said)) return stars;
+  // Only the number itself, with "stars", "/5" or punctuation around it: any other word means it is not a rating.
+  const bare = said.replace(/(stars?|rating|نجوم|نجمات|نجمة|نجمه|تقييمي|تقييم)/g, ' ');
+  const digits = /^[^\p{L}\d]*([1-5])(?:\s*(?:\/|out of|of|من)\s*5)?[^\p{L}\d]*$/u.exec(bare);
+  if (digits) return Number(digits[1]);
+  if (/\d/.test(said)) return null;
+  // A spoken rating (voice notes): the number word alone, or "four out of five" / "أربعة من خمسة".
+  const words = bare.replace(/[^a-z؀-ۿ\s]/g, ' ').split(/\s+/).filter((w) => w && !/^(out|of|من)$/.test(w));
+  const value = (word) => RATING_WORDS.find(([, pattern]) => pattern.test(word))?.[0] || null;
+  if (words.length === 1) return value(words[0]);
+  return words.length === 2 && value(words[1]) === 5 ? value(words[0]) : null;
+};
+
+export const handleAfterSales = async (session, { text, replyId, picked = false }) => {
   const copy = t(session.lang);
   const buttonMatch = /^(received|notreceived):(.+)$/.exec(replyId || '');
   if (buttonMatch) {
     const entry = orders.get(buttonMatch[2]);
-    if (!entry) return null;
+    if (!entry || entry.phone !== session.phone) return null;
     if (buttonMatch[1] === 'notreceived') {
       await orders.notifyKitchen(t('en').kitchenProblem(entry.orderNumber, entry.phone));
       orders.untrack(entry.id);
-      return copy.receiptProblem;
+      const { contact, alerted } = await teamContact();
+      return copy.receiptProblem(contact, alerted);
     }
     session.feedback = { orderId: entry.id, stage: 'RATING' };
     return `${copy.receiptThanks} ${copy.askRating}`;
@@ -646,14 +843,30 @@ export const handleAfterSales = async (session, { text, replyId }) => {
 
   const pending = session.feedback;
   if (!pending) return null;
+  // A tap on a menu, an item or a button, or a cart sent from the menu page, is the customer moving on: it is
+  // never read as a rating or a comment, and the questions stop there.
+  if (replyId || picked) {
+    session.feedback = null;
+    return null;
+  }
   const entry = orders.get(pending.orderId);
   if (!entry) {
     session.feedback = null;
     return null;
   }
   if (pending.stage === 'RATING') {
-    const rating = Number((text || '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).match(/[1-5]/)?.[0]);
-    if (!rating) return copy.invalidRating;
+    const rating = ratingFrom(text);
+    if (!rating) {
+      // Asked once more for a number; after that, or when the message is clearly about something else (a new
+      // order), the rating is let go and the message is answered as usual. A customer was once held here for good.
+      const short = (text || '').trim().split(/\s+/).length <= 2;
+      if (short && !pending.reminded) {
+        pending.reminded = true;
+        return copy.invalidRating;
+      }
+      session.feedback = null;
+      return null;
+    }
     pending.rating = rating;
     pending.stage = 'COMMENT';
     return copy.askComments;
@@ -671,8 +884,49 @@ export const handleAfterSales = async (session, { text, replyId }) => {
  * twice, and two quick messages could be answered out of order.
  */
 const queues = new Map();
+const HOUR = 60 * 60 * 1000;
+
+/**
+ * True when this number has already sent config.limits.messagesPerHour messages in the last hour. Counted on
+ * arrival, on the customer's session. The first message over the limit gets one notice; the rest are dropped,
+ * with no OpenAI call, until the hour has room again.
+ */
+const overLimit = (phone, waName) => {
+  const max = config.limits.messagesPerHour;
+  if (!(max > 0)) return false;
+  const session = sessions.get(phone, waName);
+  const now = Date.now();
+  const recent = (session.recent || []).filter((at) => now - at < HOUR);
+  session.recent = recent;
+  if (recent.length < max) {
+    recent.push(now);
+    session.limitNotified = false;
+    return false;
+  }
+  console.warn(`[limit] …${String(phone).slice(-4)} over ${max} messages an hour; message dropped`);
+  if (!session.limitNotified) {
+    session.limitNotified = true;
+    wa.sendText(phone, t(session.lang).tooManyMessages).catch((error) => console.error('[limit] notice failed', error.message));
+  }
+  return true;
+};
+
+/**
+ * A message that could not be handled (the website or WhatsApp did not answer) gets one short apology, so the
+ * customer is never left with silence. The failure still reaches the caller, which logs it.
+ */
+const apologise = async (phone, error) => {
+  try {
+    await wa.sendText(phone, t(sessions.get(phone).lang).technicalProblem);
+  } catch (sendError) {
+    console.error('[flow] could not tell the customer about a failure', sendError.message);
+  }
+  throw error;
+};
+
 export const handleInbound = (input) => {
-  const run = (queues.get(input.phone) || Promise.resolve()).then(() => processInbound(input));
+  if (overLimit(input.phone, input.waName)) return Promise.resolve();
+  const run = (queues.get(input.phone) || Promise.resolve()).then(() => processInbound(input).catch((error) => apologise(input.phone, error)));
   // The next message waits for this one whether it worked or not.
   const tail = run.catch(() => {});
   queues.set(input.phone, tail);
@@ -682,7 +936,7 @@ export const handleInbound = (input) => {
   return run;
 };
 
-const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType, location, unsupported, cartOrder, flowReply, pageCart }) => {
+const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType, location, unsupported, cartOrder, flowReply, pageCart, pageIncomplete = [] }) => {
   const session = sessions.get(phone, waName);
   const copy = () => t(session.lang);
   let utterance = text || '';
@@ -691,6 +945,8 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   if (unsupported) return finish(session, copy().unsupportedMessage, false);
   if (location && Number.isFinite(location.lat) && Number.isFinite(location.lng)) {
     session.location = { lat: location.lat, lng: location.lng };
+    // The pin is part of the order: one sent after the summary means the summary is shown again before a yes.
+    session.awaitingConfirmation = false;
     utterance = `[Shared a map location${location.label ? `: ${location.label}` : ''}]`;
   }
 
@@ -706,12 +962,21 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     session.greeted = true;
     if (!session.lang) session.lang = detectLang(text, 'en');
     const categories = await mdawra.getMenu();
-    const { lines, unavailable } = pageCart
+    const catalogue = buildCatalogue(categories);
+    const entryOf = (line) => catalogue.items.find((c) => c.item.id === line.menuItemId);
+    const sent = pageCart
       ? { lines: pageCart, unavailable: [] }
       : cartOrder
         ? cartFromOrder(cartOrder, categories)
         : cartFromFlowReply(flowReply, categories);
-    if (!lines.length) return finish(session, cartOrder ? copy().cartUnavailable : copy().nothingPicked, false);
+    // The menu can change between the page being opened and the cart arriving: what is no longer on it is left out.
+    const orderableNow = sent.lines.filter(entryOf);
+    const unavailable = [...sent.unavailable, ...sent.lines.filter((l) => !entryOf(l))];
+    // WhatsApp's own cart and the order form cannot ask for an item's options. An item that needs a choice (a
+    // size, a sauce) is not put in the cart without it: the agent asks, as for the menu page's `pageIncomplete`.
+    const lines = orderableNow.filter((l) => hasRequiredOptions(l, entryOf(l)));
+    const needChoiceLines = [...pageIncomplete.filter(entryOf), ...orderableNow.filter((l) => !hasRequiredOptions(l, entryOf(l)))];
+    if (!lines.length && !needChoiceLines.length) return finish(session, cartOrder || unavailable.length ? copy().cartUnavailable : copy().nothingPicked, false);
     // The catalogue cart and the menu page show the whole cart, so they replace it; the Flow form adds to it.
     if (cartOrder || pageCart) {
       session.cart = lines;
@@ -726,19 +991,28 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     }
     session.awaitingConfirmation = false;
     if (unavailable.length) unavailableNote = copy().someUnavailable;
-    const catalogue = buildCatalogue(categories);
-    const summary = lines.map((l) => `${l.quantity} × ${localName(catalogue.items.find((c) => c.item.id === l.menuItemId).item, session.lang)}`).join(', ');
+    // Each line with the options chosen for it, so the agent knows what "extra cheese" already covers.
+    const lineText = (l) => {
+      const entry = entryOf(l);
+      const chosen = (l.optionIds || []).map((id) => entry.options.find((o) => o.id === id)).filter(Boolean).map((o) => localName(o, session.lang));
+      return `${l.quantity} × ${localName(entry.item, session.lang)}${chosen.length ? ` (${chosen.join(', ')})` : ''}`;
+    };
+    const summary = lines.map(lineText).join(', ') || 'nothing yet';
+    // Sent without a required choice (an old copy of the page): not in the cart, the agent asks for the choice.
+    const needChoice = needChoiceLines.length ? ` [Also wanted, NOT in the cart yet because an option must be chosen first: ${needChoiceLines.map(lineText).join(', ')}. Ask which option they want.]` : '';
     utterance = cartOrder
-      ? `[Sent a cart from the WhatsApp catalogue: ${summary}]${text ? ` ${text}` : ''}`
+      ? `[Sent a cart from the WhatsApp catalogue: ${summary}]${needChoice}${text ? ` ${text}` : ''}`
       : pageCart
-        ? `[Sent a cart from the menu page: ${summary}]`
-        : `[Picked in the WhatsApp order form: ${summary}]`;
+        ? `[Sent a cart from the menu page: ${summary}]${needChoice}`
+        : `[Picked in the WhatsApp order form: ${summary}]${needChoice}`;
   }
 
   if (audioId) {
     if (!isOpenAiConfigured()) return finish(session, copy().aiUnavailable, false);
     try {
       const media = await wa.downloadMedia(audioId);
+      // A very long note costs transcription by the minute and is never an order: ask for a shorter one.
+      if (media?.buffer?.length > config.limits.maxVoiceBytes) return finish(session, copy().voiceTooLong, false);
       const { text: transcript, language } = await openai.transcribe(media.buffer, mimeType || media.mimeType);
       if (!transcript) return finish(session, copy().unclearVoice, false);
       utterance = transcript;
@@ -754,6 +1028,9 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   if (!session.lang) session.lang = detectLang(utterance, 'en');
 
   const menuReply = await handleMenu(session, { replyId, text: utterance });
+  // "Describe the problem" stays open only for the customer's next message. Anything else they do first (open the
+  // menu, tap an item, send a cart, say hello) closes it: an order typed afterwards was once logged as a complaint.
+  if (replyId !== 'menu:complaint' && (menuReply || replyId || picked)) session.complaint = null;
   if (menuReply) return finish(session, menuReply, false);
 
   // Tapping an item in the catalogue list is the same as asking for it: the agent adds it or asks for its options.
@@ -775,10 +1052,11 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   const greeting = GREETING.test(utterance.trim());
   if (!replyId && !picked && (greeting || (firstContact && !utterance.trim()))) {
     if (greeting) session.lang = detectLang(utterance, session.lang);
+    session.complaint = null;
     return finish(session, mainMenu(session.lang, copy().welcome), false);
   }
 
-  const afterSales = await handleAfterSales(session, { text: utterance, replyId });
+  const afterSales = await handleAfterSales(session, { text: utterance, replyId, picked: Boolean(picked) });
   if (afterSales) return finish(session, afterSales, fromVoice);
 
   if (session.complaint?.stage === 'DESCRIBE' && utterance.trim() && !picked) {
@@ -869,7 +1147,8 @@ ${cta.url}`);
   } else if (buttons?.length && text.length <= 1024) {
     await wa.sendButtons(session.phone, text, buttons);
   } else {
-    await wa.sendText(session.phone, text);
+    // Never an empty message (WhatsApp refuses it, and the customer would get an apology for nothing).
+    await wa.sendText(session.phone, text || t(session.lang).menuPrompt);
     if (buttons?.length) await wa.sendButtons(session.phone, t(session.lang).confirmPrompt, buttons);
   }
   for (const location of locations || []) {

@@ -28,14 +28,18 @@ app.get('/health', async (_req, res) => {
     ...(ai.ok ? {} : { openaiError: ai.error }),
     // "website": the restaurant's website takes the payment; whether it is on is the website's own setting.
     payment: payment.viaWebsite() || payment.isOnlinePaymentEnabled() ? config.payment.provider : 'none',
+    // false: no team number is set, so complaints and "talk to our team" requests alert nobody on WhatsApp.
+    team: orders.teamIsAlerted(),
     tenant: config.mdawra.tenant,
   });
 });
 
-// Meta webhook verification handshake.
+// Meta webhook verification handshake. Without a verify token set nothing passes (an empty token would match an
+// empty one), and the challenge goes back as plain text: it is whatever the caller sent.
 app.get('/webhook', (req, res) => {
-  if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === config.whatsapp.verifyToken) {
-    return res.status(200).send(req.query['hub.challenge']);
+  const token = config.whatsapp.verifyToken;
+  if (token && req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === token) {
+    return res.status(200).type('text').send(String(req.query['hub.challenge'] ?? ''));
   }
   return res.sendStatus(403);
 });
@@ -76,6 +80,7 @@ app.post('/webhook', (req, res) => {
         if (isDuplicate(message.id)) continue;
         const waName = contacts.find((c) => c.wa_id === message.from)?.profile?.name;
         const input = wa.extractInput(message);
+        if (input.ignore) continue;
         wa.markAsRead(message.id);
         handleInbound({ phone: message.from, waName, ...input, mimeType: message.audio?.mime_type }).catch((error) =>
           console.error('[webhook] failed handling message', message.id, error),
@@ -149,9 +154,9 @@ app.post('/m/:token/order', async (req, res) => {
   const phone = verifyMenuToken(req.params.token);
   if (!phone) return res.status(403).json({ error: 'expired' });
   try {
-    const lines = cartFromPage(req.body?.items, await mdawra.getMenu());
-    if (!lines.length) return res.status(400).json({ error: 'empty' });
-    await handleInbound({ phone, text: '', pageCart: lines });
+    const { lines, incomplete } = cartFromPage(req.body?.items, await mdawra.getMenu());
+    if (!lines.length && !incomplete.length) return res.status(400).json({ error: 'empty' });
+    await handleInbound({ phone, text: '', pageCart: lines, pageIncomplete: incomplete });
     return res.json({ ok: true, whatsapp: await wa.chatLink() });
   } catch (error) {
     console.error('[menu-page] order failed', error.message);
@@ -168,4 +173,12 @@ app.get('/catalog/feed.csv', async (_req, res) => {
     console.error('[catalog] feed failed', error.message);
     res.status(502).send('Menu unavailable');
   }
+});
+
+// A body that is not JSON, or anything a route did not catch: a short answer and one log line, never a stack trace.
+app.use((error, _req, res, _next) => {
+  const status = error?.status >= 400 && error.status < 500 ? error.status : 500;
+  if (status === 500) console.error('[app] request failed', error?.message);
+  if (res.headersSent) return;
+  res.status(status).json({ error: status === 500 ? 'failed' : 'bad request' });
 });

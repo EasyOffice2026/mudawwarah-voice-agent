@@ -142,25 +142,26 @@ function describe_withCatalogue() {
 
   test('"Place order" from the WhatsApp cart becomes the order: details are collected, reviewed and placed', async () => {
     modelTurns.push(
-      turn('Thanks! What is your name and delivery address, and how would you like to pay?'),
-      turn('Got it.', { customer: { name: 'Sara', area: 'Salmiya', block: '4', street: '5', building: '12', notes: null }, orderType: 'DELIVERY', paymentMethod: 'CASH', action: 'place_order' }),
+      turn('Thanks! Which sauce for the shawarma, garlic or tahini? And your name, address and how you would like to pay?'),
+      turn('Got it.', { add: [{ item: 1, quantity: 2, options: ['1a'] }], customer: { name: 'Sara', area: 'Salmiya', block: '4', street: '5', building: '12', notes: null }, orderType: 'DELIVERY', paymentMethod: 'CASH', action: 'place_order' }),
     );
     await handleInbound({ phone: PHONE, cartOrder: [{ retailerId: 'item-shawarma', quantity: 2 }, { retailerId: 'item-cola', quantity: 4 }, { retailerId: 'discontinued', quantity: 1 }], text: '' });
     const session = sessions.get(PHONE);
-    assert.deepEqual(session.cart, [
-      { menuItemId: 'item-shawarma', quantity: 2, optionIds: [] },
-      { menuItemId: 'item-cola', quantity: 4, optionIds: [] },
-    ]);
-    assert.equal(prompts[0].messages.at(-1).content, '[Sent a cart from the WhatsApp catalogue: 2 × Chicken Shawarma, 4 × Cola]');
-    assert.match(prompts[0].messages[0].content, /1\. 2 × Chicken Shawarma[\s\S]*2\. 4 × Cola/);
+    // WhatsApp's cart cannot ask for the shawarma's sauce, which the restaurant requires: it waits for the choice.
+    assert.deepEqual(session.cart, [{ menuItemId: 'item-cola', quantity: 4, optionIds: [] }]);
+    assert.equal(
+      prompts[0].messages.at(-1).content,
+      '[Sent a cart from the WhatsApp catalogue: 4 × Cola] [Also wanted, NOT in the cart yet because an option must be chosen first: 2 × Chicken Shawarma. Ask which option they want.]',
+    );
+    assert.match(prompts[0].messages[0].content, /1\. 4 × Cola/);
     assert.match(sentTexts(calls).at(-1).text, /^Some items in your cart are no longer available and were left out\.\n\nThanks!/);
 
-    await handleInbound({ phone: PHONE, text: 'Sara, Salmiya block 4 street 5 building 12, cash' });
-    assert.match(sentMessages(calls).at(-1).text, /Please check your order:\n1\. 2 × Chicken Shawarma — 3\.000 KWD\n2\. 4 × Cola — 2\.000 KWD/);
+    await handleInbound({ phone: PHONE, text: 'Garlic. Sara, Salmiya block 4 street 5 building 12, cash' });
+    assert.match(sentMessages(calls).at(-1).text, /Please check your order:\n1\. 4 × Cola — 2\.000 KWD\n2\. 2 × Chicken Shawarma \(Garlic\) — 3\.000 KWD/);
     await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
     assert.deepEqual(createdOrders[0].items, [
-      { menuItemId: 'item-shawarma', quantity: 2, optionIds: [] },
       { menuItemId: 'item-cola', quantity: 4, optionIds: [] },
+      { menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] },
     ]);
     assert.match(sentTexts(calls).at(-1).text, /Order MD-1001 is confirmed\.\n2 × Chicken Shawarma\n4 × Cola/);
   });

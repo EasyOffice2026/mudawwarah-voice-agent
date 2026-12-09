@@ -20,6 +20,8 @@ const myfatoorahRequest = async (path, body) => {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    // No call may hang: a customer's messages wait for one another.
+    signal: AbortSignal.timeout(30_000),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.IsSuccess === false) throw new Error(data.Message || `MyFatoorah request failed with status ${response.status}`);
