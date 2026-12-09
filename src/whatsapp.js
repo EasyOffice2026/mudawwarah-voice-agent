@@ -3,6 +3,8 @@ import { config, isWhatsappConfigured } from './config.js';
 
 const graphBase = () => `https://graph.facebook.com/${config.whatsapp.apiVersion}`;
 const auth = () => ({ Authorization: `Bearer ${config.whatsapp.token}` });
+// No call to Meta may hang: a customer's messages wait for one another, so a stuck request would freeze their chat.
+const within = (seconds = 30) => AbortSignal.timeout(seconds * 1000);
 
 export const truncate = (value, max) => {
   const text = String(value ?? '');
@@ -17,6 +19,7 @@ const send = async (payload) => {
   const response = await fetch(`${graphBase()}/${config.whatsapp.phoneNumberId}/messages`, {
     method: 'POST',
     headers: { ...auth(), 'Content-Type': 'application/json' },
+    signal: within(),
     body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...payload }),
   });
   const body = await response.json().catch(() => ({}));
@@ -126,24 +129,30 @@ export const sendCtaUrl = (to, { body, button, url }) =>
   });
 
 let chatLinkCache = null;
-/** wa.me link back to this business number (looked up once), for "Back to WhatsApp" buttons; null if unknown. */
+let chatLinkRetryAt = 0;
+/**
+ * wa.me link back to this business number, for "Back to WhatsApp" buttons; null if unknown. Looked up once; a
+ * lookup that fails is tried again after five minutes, so one slow answer from Meta does not lose the button for good.
+ */
 export const chatLink = async () => {
-  if (chatLinkCache !== null) return chatLinkCache || null;
+  if (chatLinkCache) return chatLinkCache;
+  if (!isWhatsappConfigured() || Date.now() < chatLinkRetryAt) return null;
   try {
-    const response = await fetch(`${graphBase()}/${config.whatsapp.phoneNumberId}?fields=display_phone_number`, { headers: auth() });
+    const response = await fetch(`${graphBase()}/${config.whatsapp.phoneNumberId}?fields=display_phone_number`, { headers: auth(), signal: within(10) });
     const digits = String((await response.json()).display_phone_number || '').replace(/\D/g, '');
-    chatLinkCache = digits ? `https://wa.me/${digits}` : '';
+    if (digits) chatLinkCache = `https://wa.me/${digits}`;
   } catch {
-    chatLinkCache = '';
+    chatLinkCache = null;
   }
-  return chatLinkCache || null;
+  if (!chatLinkCache) chatLinkRetryAt = Date.now() + 5 * 60_000;
+  return chatLinkCache;
 };
 
-/** Sends a publicly reachable image (JPEG/PNG, max 5 MB) by link. */
 /** A map pin: WhatsApp shows the name and address and opens it in the phone's maps app. */
 export const sendLocation = (to, { lat, lng, name, address }) =>
   send({ to, type: 'location', location: { latitude: lat, longitude: lng, name: truncate(name || '', 1000), address: truncate(address || '', 1000) } });
 
+/** Sends a publicly reachable image (JPEG/PNG, max 5 MB) by link. */
 export const sendImage = (to, link, caption) => send({ to, type: 'image', image: { link, caption: truncate(caption || '', 1024) } });
 
 export const markAsRead = async (messageId) => {
@@ -151,6 +160,7 @@ export const markAsRead = async (messageId) => {
   await fetch(`${graphBase()}/${config.whatsapp.phoneNumberId}/messages`, {
     method: 'POST',
     headers: { ...auth(), 'Content-Type': 'application/json' },
+    signal: within(10),
     body: JSON.stringify({ messaging_product: 'whatsapp', status: 'read', message_id: messageId }),
   }).catch((err) => console.error('[whatsapp] mark as read failed', err.message));
 };
@@ -162,7 +172,7 @@ export const uploadMedia = async (buffer, mimeType, filename = 'voice.ogg') => {
   form.append('messaging_product', 'whatsapp');
   form.append('type', mimeType);
   form.append('file', new Blob([buffer], { type: mimeType }), filename);
-  const response = await fetch(`${graphBase()}/${config.whatsapp.phoneNumberId}/media`, { method: 'POST', headers: auth(), body: form });
+  const response = await fetch(`${graphBase()}/${config.whatsapp.phoneNumberId}/media`, { method: 'POST', headers: auth(), body: form, signal: within(60) });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body?.error?.message || `WhatsApp media upload failed with status ${response.status}`);
   return body.id;
@@ -171,10 +181,10 @@ export const uploadMedia = async (buffer, mimeType, filename = 'voice.ogg') => {
 /** Downloads inbound media (a customer's voice note) as `{ buffer, mimeType }`. */
 export const downloadMedia = async (mediaId) => {
   if (!isWhatsappConfigured() || !mediaId) return null;
-  const meta = await fetch(`${graphBase()}/${mediaId}`, { headers: auth() });
+  const meta = await fetch(`${graphBase()}/${mediaId}`, { headers: auth(), signal: within() });
   const info = await meta.json().catch(() => ({}));
   if (!meta.ok || !info.url) throw new Error(info?.error?.message || `WhatsApp media lookup failed with status ${meta.status}`);
-  const file = await fetch(info.url, { headers: auth() });
+  const file = await fetch(info.url, { headers: auth(), signal: within(60) });
   if (!file.ok) throw new Error(`WhatsApp media download failed with status ${file.status}`);
   return { buffer: Buffer.from(await file.arrayBuffer()), mimeType: info.mime_type || 'audio/ogg' };
 };
@@ -188,8 +198,11 @@ export const verifySignature = (rawBody, signatureHeader) => {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 };
 
-/** Normalises one webhook message into `{ text, replyId, audioId }`. */
+/** Normalises one webhook message into `{ text, replyId, audioId }`; `{ ignore: true }` for what needs no answer. */
 export const extractInput = (message) => {
+  // An emoji reaction to one of our messages, or a notice from WhatsApp itself (the customer changed number): not a
+  // message to answer. A 👍 on "order confirmed" used to get "I can read text messages, voice notes and location pins".
+  if (message.type === 'reaction' || message.type === 'system') return { text: '', ignore: true };
   if (message.type === 'text') return { text: message.text?.body || '' };
   if (message.type === 'interactive') {
     // A completed Flow form: the answers arrive as a JSON string.

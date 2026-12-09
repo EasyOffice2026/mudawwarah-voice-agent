@@ -14,6 +14,8 @@ export const config = {
     enabled: process.env.MENU_PAGE !== 'false',
     secret: process.env.MENU_LINK_SECRET || '',
   },
+  // Promo codes from the website's offers: applied when a customer gives one. false turns them off on WhatsApp.
+  promoCodes: process.env.PROMO_CODES !== 'false',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
   mdawra: {
     apiUrl: (process.env.MDAWRA_API_URL || 'http://localhost:4000/api').replace(/\/$/, ''),

@@ -15,21 +15,73 @@ const paymentLine = (lang, paymentMethod, orderType, refused) => {
   return `Payment: ${label}${note ? ` (${note} is not available)` : ''}`;
 };
 
+/**
+ * The money lines of the order summary, from the same arithmetic as the website (pricing.js): what a promo code
+ * takes off or why it does not count, the delivery fee, service charge and tax when the restaurant has them.
+ * `promo` is { code } for the customer's code, or null.
+ */
+const WORDS = {
+  en: {
+    discount: (code, amount) => `Discount (code ${code}): −${money(amount)}`,
+    shortfall: (code, more) => `Code ${code} is not applied: add ${money(more)} more to use it.`,
+    deliveryOnly: (code) => `Code ${code} is for delivery orders, so it is not applied.`,
+    fee: (amount) => `Delivery fee: ${money(amount)}`,
+    freeFee: (code) => `Delivery fee: free with code ${code}`,
+    service: (amount) => `Service charge: ${money(amount)}`,
+    tax: (amount) => `Tax: ${money(amount)}`,
+    total: (amount) => `Total: ${money(amount)}`,
+    notes: (text) => `Notes: ${text}`,
+  },
+  ar: {
+    discount: (code, amount) => `الخصم (كود ${code}): −${money(amount)}`,
+    shortfall: (code, more) => `كود ${code} ما انحسب: أضف ${money(more)} عشان تستخدمه.`,
+    deliveryOnly: (code) => `كود ${code} للتوصيل بس، فما انحسب.`,
+    fee: (amount) => `رسوم التوصيل: ${money(amount)}`,
+    freeFee: (code) => `رسوم التوصيل: مجاناً بكود ${code}`,
+    service: (amount) => `رسوم الخدمة: ${money(amount)}`,
+    tax: (amount) => `الضريبة: ${money(amount)}`,
+    total: (amount) => `الإجمالي: ${money(amount)}`,
+    notes: (text) => `ملاحظات: ${text}`,
+  },
+};
+const promoLine = (lang, promo, pricing, orderType) => {
+  if (!promo) return null;
+  const w = WORDS[lang];
+  if (pricing.shortfall > 0) return w.shortfall(promo.code, pricing.shortfall);
+  if (pricing.discount > 0) return w.discount(promo.code, pricing.discount);
+  return !pricing.freeDelivery && orderType === 'PICKUP' ? w.deliveryOnly(promo.code) : null;
+};
+const feeLine = (lang, promo, pricing) => (pricing.freeDelivery && promo ? WORDS[lang].freeFee(promo.code) : WORDS[lang].fee(pricing.deliveryFee));
+const chargeLines = (lang, pricing) => [pricing.serviceCharge > 0 ? WORDS[lang].service(pricing.serviceCharge) : null, pricing.tax > 0 ? WORDS[lang].tax(pricing.tax) : null];
+
+// "Call us" lines for when nobody on the team is alerted on WhatsApp (no team number is set): the customer must not
+// be told that someone will get back to them here. `contact` is the restaurant's phone from its website settings.
 const dictionary = {
   en: {
-    reviewOrder: ({ cart, customer: c, orderType, deliveryFee, paymentMethod, paymentRefused, hasPin, branch }) =>
+    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, paymentRefused, hasPin, branch }) =>
       [
         'Please check your order:',
         cart,
+        promoLine('en', promo, pricing, orderType),
         orderType === 'PICKUP'
           ? branch
             ? `Pickup from our ${branch.name} branch (ready about ${branch.prep} min after you confirm)`
             : 'Pickup from the restaurant'
-          : `Delivery fee: ${money(deliveryFee)}\nDeliver to: Area ${c.area}, Block ${c.block}, Street ${c.street}, Building ${c.building}${hasPin ? ' (map pin received)' : ''}`,
+          : `${feeLine('en', promo, pricing)}\nDeliver to: Area ${c.area}, Block ${c.block}, Street ${c.street}, Building ${c.building}${hasPin ? ' (map pin received)' : ''}`,
+        ...chargeLines('en', pricing),
+        c.notes ? WORDS.en.notes(c.notes) : null,
         paymentLine('en', paymentMethod, orderType, paymentRefused),
+        WORDS.en.total(pricing.total),
         '',
         'Tap "Confirm order" or reply "yes" — or tell me what to change.',
-      ].join('\n'),
+      ]
+        .filter((line) => line !== null)
+        .join('\n'),
+    promoAdded: (code, title) => `Code ${code} is added${title ? ` (${title})` : ''}. You will see it in your order summary.`,
+    promoInvalid: (code) => `Sorry, the code "${code}" is not valid or has ended.`,
+    promoRemoved: 'The promo code is removed.',
+    promoEnded: (code) => `The code ${code} is no longer valid, so I took it off. Here is your order again:`,
+    technicalProblem: 'Sorry, something went wrong on our side. Please send that again in a moment.',
     confirmButton: 'Confirm order',
     changeButton: 'Change something',
     confirmPrompt: 'Confirm this order?',
@@ -39,7 +91,7 @@ const dictionary = {
     voiceTooLong: 'That voice note is too long for me. Please send a shorter one, or type your order.',
     tooManyMessages: 'I have had a lot of messages from you in a short time, so I am pausing for a little while. Please try again later, or order on our website.',
     aiUnavailable: 'Our ordering assistant is offline for a moment — please try again shortly.',
-    closed: (hours) => `We are closed right now. Working hours: ${hours}. You can still tell me what you would like and order once we open.`,
+    closed: (hours) => `We are closed right now.${hours ? ` Working hours: ${hours}.` : ''} You can still tell me what you would like and order once we open.`,
     minimumOrder: (min) => `The minimum order is ${money(min)} — shall I add something else?`,
     orderPlaced: (number, total, items) =>
       `Order ${number} is confirmed.${items ? `\n${items}` : ''}\nTotal: ${money(total)}. The kitchen has it and I will keep you posted here.`,
@@ -104,7 +156,10 @@ const dictionary = {
     kitchenPayOnline: (n) => `Order ${n}: customer switched to online payment — link sent.`,
     complaintAsk: 'Sorry to hear that. Please describe the problem (text or voice note) and I will pass it to our team.',
     complaintSorry: 'We are really sorry about this 🙏',
-    complaintLogged: (ref) => `Your complaint is logged as ${ref}. Our team will review it and contact you shortly.`,
+    complaintLogged: (ref, contact = null, alerted = true) =>
+      alerted
+        ? `Your complaint is logged as ${ref}. Our team will review it and contact you shortly.`
+        : `Your complaint is logged as ${ref}.${contact ? ` For a quick answer, please call us on ${contact}.` : ''}`,
     kitchenComplaint: (ref, phone, order, text) => `Complaint ${ref} from ${phone}${order ? ` (order ${order})` : ''}: "${text}"`,
     paymentReceived: (number) => `Payment received for order ${number} — thank you! The kitchen is starting on it now.`,
     paymentFailed: (number) => `The payment for order ${number} did not go through. You can try the link again, or reply "cash" to pay on delivery.`,
@@ -113,6 +168,10 @@ const dictionary = {
     unpaidCancelled: (number) => `Order ${number} was not paid, so it was cancelled and nothing was charged. Send me your order again whenever you are ready.`,
     noPaymentNow: 'We cannot take payment on WhatsApp right now, so I cannot place the order here. Please order on our website, or try again a little later.',
     orderFailed: 'Something went wrong placing your order. Nothing was charged — please try again in a moment.',
+    // The website did not answer in time: the order may or may not have gone through, so the customer is not told to try again.
+    orderUnsure: (contact) =>
+      `The restaurant's system took too long to answer, so I cannot confirm that your order went through. Please do not send it again yet: ${contact ? `call us on ${contact} to check` : 'check with the restaurant first'}. If it did not arrive, reply "confirm" and I will place it.`,
+    statusUnavailable: 'I cannot reach the order system right now. Please ask again in a moment.',
     status: {
       CONFIRMED: (n) => `Order ${n} is confirmed by the kitchen.`,
       PREPARING: (n) => `Order ${n} is being prepared.`,
@@ -137,7 +196,12 @@ const dictionary = {
     received: 'Yes, received',
     notReceived: 'Not yet',
     receiptThanks: 'Wonderful, enjoy your meal!',
-    receiptProblem: 'Sorry about that. I have alerted the restaurant and someone will contact you right away.',
+    receiptProblem: (contact = null, alerted = true) =>
+      alerted
+        ? 'Sorry about that. I have alerted the restaurant and someone will contact you right away.'
+        : contact
+          ? `Sorry about that. Please call us on ${contact} so we can sort it out right away.`
+          : 'Sorry about that. Please contact the restaurant so we can sort it out.',
     askRating: 'How was everything? Rate your experience from 1 to 5.',
     invalidRating: 'Please reply with a number from 1 to 5.',
     askComments: 'Thank you! Any comments on the food, the delivery or our service? Reply "no" to skip.',
@@ -145,25 +209,41 @@ const dictionary = {
     lastOrderStatus: (n, status) => `Your last order ${n} is currently: ${dictionary.en.statusLabel[status] || String(status).toLowerCase()}.`,
     noOrders: 'You have no orders with us yet.',
     cartCleared: 'Your cart is empty now. What would you like?',
-    humanHandoff: 'I have passed this to the restaurant team; someone will get back to you here shortly.',
+    humanHandoff: (contact = null, alerted = true) =>
+      alerted
+        ? `I have passed this to the restaurant team; someone will get back to you here shortly.${contact ? ` For anything urgent, call ${contact}.` : ''}`
+        : contact
+          ? `Our team does not answer in this chat yet. Please call us on ${contact} and they will help you right away.`
+          : 'Our team does not answer in this chat yet. Please contact the restaurant directly.',
     kitchenProblem: (n, phone) => `Customer ${phone} reports order ${n} NOT received / a problem. Please contact them.`,
     kitchenHuman: (phone, text) => `Customer ${phone} asked for a person: "${text}"`,
     kitchenFeedback: (n, rating, comment) => `Feedback for order ${n}: ${rating}/5${comment ? ` — "${comment}"` : ''}`,
   },
   ar: {
-    reviewOrder: ({ cart, customer: c, orderType, deliveryFee, paymentMethod, paymentRefused, hasPin, branch }) =>
+    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, paymentRefused, hasPin, branch }) =>
       [
         'راجع طلبك لو سمحت:',
         cart,
+        promoLine('ar', promo, pricing, orderType),
         orderType === 'PICKUP'
           ? branch
             ? `استلام من فرع ${branch.name} (يكون جاهز تقريباً بعد ${branch.prep} دقيقة من التأكيد)`
             : 'استلام من المطعم'
-          : `رسوم التوصيل: ${money(deliveryFee)}\nالتوصيل إلى: منطقة ${c.area}، قطعة ${c.block}، شارع ${c.street}، مبنى ${c.building}${hasPin ? ' (وصلني الموقع على الخريطة)' : ''}`,
+          : `${feeLine('ar', promo, pricing)}\nالتوصيل إلى: منطقة ${c.area}، قطعة ${c.block}، شارع ${c.street}، مبنى ${c.building}${hasPin ? ' (وصلني الموقع على الخريطة)' : ''}`,
+        ...chargeLines('ar', pricing),
+        c.notes ? WORDS.ar.notes(c.notes) : null,
         paymentLine('ar', paymentMethod, orderType, paymentRefused),
+        WORDS.ar.total(pricing.total),
         '',
         'اضغط "تأكيد الطلب" أو رد "إي"، أو قول لي شنو تبي تغيّر.',
-      ].join('\n'),
+      ]
+        .filter((line) => line !== null)
+        .join('\n'),
+    promoAdded: (code, title) => `تم إضافة الكود ${code}${title ? ` (${title})` : ''}. بتشوفه في ملخص طلبك.`,
+    promoInvalid: (code) => `نعتذر، الكود "${code}" مو صحيح أو منتهي.`,
+    promoRemoved: 'تم حذف كود الخصم.',
+    promoEnded: (code) => `الكود ${code} ما عاد صالح، فشلته من الطلب. هذا طلبك مرة ثانية:`,
+    technicalProblem: 'نعتذر، صار خلل عندنا. أرسل رسالتك مرة ثانية بعد شوي لو سمحت.',
     confirmButton: 'تأكيد الطلب',
     changeButton: 'أبي أغيّر شي',
     confirmPrompt: 'تأكد الطلب؟',
@@ -173,7 +253,7 @@ const dictionary = {
     voiceTooLong: 'الرسالة الصوتية طويلة علي. أرسل رسالة أقصر أو اكتب طلبك لو سمحت.',
     tooManyMessages: 'وصلتني رسائل كثيرة منك في وقت قصير، فبوقف شوي. جرّب مرة ثانية بعد شوي، أو اطلب من موقعنا.',
     aiUnavailable: 'مساعد الطلبات غير متاح للحظات — جرّب مرة ثانية بعد قليل.',
-    closed: (hours) => `المطعم مغلق حالياً. أوقات العمل: ${hours}. تقدر تقول لي طلبك وأجهزه لك أول ما نفتح.`,
+    closed: (hours) => `المطعم مغلق حالياً.${hours ? ` أوقات العمل: ${hours}.` : ''} تقدر تقول لي طلبك وأجهزه لك أول ما نفتح.`,
     minimumOrder: (min) => `الحد الأدنى للطلب ${money(min)} — أضيف لك شي ثاني؟`,
     orderPlaced: (number, total, items) =>
       `تم تأكيد الطلب ${number}.${items ? `\n${items}` : ''}\nالمجموع: ${money(total)}. المطبخ استلم الطلب وبخبرك هنا بكل جديد.`,
@@ -235,7 +315,10 @@ const dictionary = {
     noOrderToPay: 'ما عندك طلب ينتظر الدفع للحين. قول لي شنو تبي، وأول ما نأكد الطلب برسل لك الرابط بالمبلغ بالضبط.',
     complaintAsk: 'نعتذر منك على هالشي. وصف لي المشكلة (كتابة أو صوت) وبوصلها لفريقنا.',
     complaintSorry: 'نعتذر منك وايد على هالشي 🙏',
-    complaintLogged: (ref) => `تم تسجيل شكواك برقم ${ref}. فريقنا بيراجعها ويتواصل معك قريب.`,
+    complaintLogged: (ref, contact = null, alerted = true) =>
+      alerted
+        ? `تم تسجيل شكواك برقم ${ref}. فريقنا بيراجعها ويتواصل معك قريب.`
+        : `تم تسجيل شكواك برقم ${ref}.${contact ? ` وعشان نخدمك أسرع اتصل علينا على ${contact}.` : ''}`,
     paymentReceived: (number) => `تم استلام الدفع للطلب ${number} — شكراً لك! المطبخ بدأ التجهيز.`,
     paymentFailed: (number) => `ما تم الدفع للطلب ${number}. تقدر تجرب الرابط مرة ثانية، أو رد "كاش" للدفع عند الاستلام.`,
     paymentLinkUnavailable: 'رابط الدفع غير متاح حالياً، فتم تسجيل الطلب دفع عند الاستلام.',
@@ -243,6 +326,9 @@ const dictionary = {
     unpaidCancelled: (number) => `ما تم الدفع للطلب ${number}، فتم إلغاؤه وما انخصم شي. أرسل لي طلبك مرة ثانية متى ما تبي.`,
     noPaymentNow: 'ما نقدر نستلم الدفع عن طريق واتساب حالياً، فما أقدر أسجل الطلب هنا. تقدر تطلب من موقعنا، أو جرّب بعد شوي.',
     orderFailed: 'صار خطأ أثناء تسجيل الطلب. ما تم خصم شي — جرّب مرة ثانية بعد قليل.',
+    orderUnsure: (contact) =>
+      `نظام المطعم تأخر بالرد، فما أقدر أأكد إن طلبك وصل. لا ترسله مرة ثانية الحين لو سمحت: ${contact ? `اتصل علينا على ${contact} وتأكد` : 'تأكد من المطعم أول'}. وإذا ما وصل، رد "تأكيد" وأسجله لك.`,
+    statusUnavailable: 'ما أقدر أوصل لنظام الطلبات الحين. اسألني مرة ثانية بعد شوي لو سمحت.',
     status: {
       CONFIRMED: (n) => `المطبخ أكد الطلب ${n}.`,
       PREPARING: (n) => `الطلب ${n} قيد التجهيز.`,
@@ -267,7 +353,12 @@ const dictionary = {
     received: 'نعم، استلمت',
     notReceived: 'ليس بعد',
     receiptThanks: 'ممتاز، بالعافية!',
-    receiptProblem: 'نعتذر منك. بلّغت المطعم وبيتواصلون معك فوراً.',
+    receiptProblem: (contact = null, alerted = true) =>
+      alerted
+        ? 'نعتذر منك. بلّغت المطعم وبيتواصلون معك فوراً.'
+        : contact
+          ? `نعتذر منك. اتصل علينا على ${contact} عشان نحل الموضوع على طول.`
+          : 'نعتذر منك. تواصل مع المطعم لو سمحت عشان نحل الموضوع.',
     askRating: 'كيف كانت التجربة؟ قيّمنا من 1 إلى 5.',
     invalidRating: 'رد برقم من 1 إلى 5 لو سمحت.',
     askComments: 'شكراً! أي ملاحظات على الأكل أو التوصيل أو الخدمة؟ رد "لا" للتخطي.',
@@ -275,7 +366,12 @@ const dictionary = {
     lastOrderStatus: (n, status) => `آخر طلب لك ${n} حالته الآن: ${dictionary.ar.statusLabel[status] || status}.`,
     noOrders: 'ما عندك طلبات سابقة عندنا.',
     cartCleared: 'السلة فاضية الحين. شنو تبي تطلب؟',
-    humanHandoff: 'حوّلت الموضوع لفريق المطعم وبيردون عليك هنا قريباً.',
+    humanHandoff: (contact = null, alerted = true) =>
+      alerted
+        ? `حوّلت الموضوع لفريق المطعم وبيردون عليك هنا قريباً.${contact ? ` وإذا الموضوع مستعجل اتصل على ${contact}.` : ''}`
+        : contact
+          ? `فريقنا ما يرد من هالمحادثة للحين. اتصل علينا على ${contact} وبيساعدونك على طول.`
+          : 'فريقنا ما يرد من هالمحادثة للحين. تواصل مع المطعم مباشرة لو سمحت.',
     kitchenProblem: (n, phone) => `العميل ${phone} يبلغ أن الطلب ${n} لم يُستلم / فيه مشكلة. الرجاء التواصل معه.`,
     kitchenHuman: (phone, text) => `العميل ${phone} يطلب التحدث مع شخص: "${text}"`,
     kitchenFeedback: (n, rating, comment) => `تقييم الطلب ${n}: ${rating}/5${comment ? ` — "${comment}"` : ''}`,

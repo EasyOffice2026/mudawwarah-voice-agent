@@ -44,7 +44,7 @@ const webhookBody = (message) =>
 
 test('health reports what is configured', async () => {
   const res = await fetch(`${base}/health`);
-  assert.deepEqual(await res.json(), { ok: true, whatsapp: true, openai: true, payment: 'mock', tenant: 'mdawra' });
+  assert.deepEqual(await res.json(), { ok: true, whatsapp: true, openai: true, payment: 'mock', team: true, tenant: 'mdawra' });
 });
 
 test("health says openai: false, with OpenAI's reason, when the key is set but refused", async () => {
@@ -74,6 +74,26 @@ test('webhook verification handshake', async () => {
   assert.equal(await ok.text(), '42');
   const bad = await fetch(`${base}/webhook?hub.mode=subscribe&hub.verify_token=nope&hub.challenge=42`);
   assert.equal(bad.status, 403);
+});
+
+test('the handshake echoes the challenge as plain text, and passes nothing while no verify token is set', async () => {
+  const { config } = await import('../src/config.js');
+  const echoed = await fetch(`${base}/webhook?hub.mode=subscribe&hub.verify_token=verify-me&hub.challenge=${encodeURIComponent('<script>alert(1)</script>')}`);
+  assert.match(echoed.headers.get('content-type'), /^text\/plain/);
+  const token = config.whatsapp.verifyToken;
+  config.whatsapp.verifyToken = '';
+  try {
+    const empty = await fetch(`${base}/webhook?hub.mode=subscribe&hub.verify_token=&hub.challenge=42`);
+    assert.equal(empty.status, 403);
+  } finally {
+    config.whatsapp.verifyToken = token;
+  }
+});
+
+test('a body that is not JSON gets a short 400, never a stack trace', async () => {
+  const res = await fetch(`${base}/webhook`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json' });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: 'bad request' });
 });
 
 test('webhook rejects bad signatures, accepts good ones and ignores duplicates', async () => {
@@ -116,6 +136,14 @@ test('/ping answers ok and calls nothing outside', async () => {
   assert.equal(response.status, 200);
   assert.equal(await response.text(), 'ok');
   assert.equal(calls.length, before);
+});
+
+test('a 👍 reaction to one of our messages gets no reply and reaches neither the model nor the limit counter', async () => {
+  const body = webhookBody({ id: 'wamid.react', from: '96555', type: 'reaction', reaction: { message_id: 'wamid.1', emoji: '👍' } });
+  const res = await fetch(`${base}/webhook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': sign(body) }, body });
+  assert.equal(res.status, 200);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(calls.filter((c) => c.url.includes('/12345/messages') || c.url.includes('/chat/completions')).length, 0);
 });
 
 test('a reply Meta could not deliver is written to the log with its reason, without the full number', async () => {

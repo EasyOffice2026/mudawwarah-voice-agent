@@ -4,7 +4,7 @@ import { menu, settings, mockFetch, bodyOf, sentTexts, sentMessages } from './he
 import * as sessions from '../src/sessions.js';
 import * as orders from '../src/orders.js';
 import * as mdawra from '../src/mdawra.js';
-import { handleInbound } from '../src/flow.js';
+import { handleInbound, ratingFrom } from '../src/flow.js';
 import { config } from '../src/config.js';
 import * as wa from '../src/whatsapp.js';
 
@@ -34,6 +34,7 @@ let calls;
 let orderStatus = 'PENDING';
 let branches = [];
 let zones = [];
+let promotions = [];
 
 // Pickup branches as the website returns them: open 24h (equal open/close) or closed every day.
 const allWeek = (entry) => Array.from({ length: 7 }, (_, day) => ({ day, ...entry }));
@@ -50,7 +51,9 @@ beforeEach(() => {
   orderStatus = 'PENDING';
   branches = [];
   zones = [];
+  promotions = [];
   calls = mockFetch({
+    'GET /promotions': () => ({ json: promotions }),
     'GET /categories': () => ({ json: menu }),
     'GET /settings': () => ({ json: settings }),
     'GET /pickup-locations': () => ({ json: branches }),
@@ -464,10 +467,22 @@ test('complaint from the menu: the next message (text or voice) is logged with a
   assert.match(sentTexts(calls).at(-1).text, /وصف لي المشكلة/);
 
   await handleInbound({ phone: PHONE, audioId: 'media-1', mimeType: 'audio/ogg' });
-  assert.match(sentTexts(calls).filter((m) => m.to === PHONE).at(-1).text, /تم تسجيل شكواك برقم C-0001/);
-  assert.match(sentTexts(calls).filter((m) => m.to === KITCHEN).at(-1).text, /Complaint C-0001 from 96550001111 \(order MD-1001\): "أبي شاورما دجاج ثنتين بثوم"/);
-  assert.deepEqual(orders.listComplaints().map((c) => [c.ref, c.orderNumber, c.status]), [['C-0001', 'MD-1001', 'OPEN']]);
+  // The reference is the date and time (C-MMDD-HHMM): it stays unique when the service restarts without a disk.
+  const [{ ref }] = orders.listComplaints();
+  assert.match(ref, /^C-\d{4}-\d{4}$/);
+  assert.ok(sentTexts(calls).filter((m) => m.to === PHONE).at(-1).text.includes(`تم تسجيل شكواك برقم ${ref}`));
+  assert.ok(sentTexts(calls).filter((m) => m.to === KITCHEN).at(-1).text.includes(`Complaint ${ref} from 96550001111 (order MD-1001): "أبي شاورما دجاج ثنتين بثوم"`));
+  assert.deepEqual(orders.listComplaints().map((c) => [c.orderNumber, c.status]), [['MD-1001', 'OPEN']]);
   assert.equal(prompts.length, 0);
+});
+
+test('complaint references do not repeat: the date and time, and a letter for a second one in the same minute', () => {
+  const now = new Date('2026-12-09T04:42:10Z'); // 07:42 in Kuwait
+  const refs = [1, 2, 3].map(() => orders.recordComplaint({ phone: PHONE, text: 'cold food', now }).ref);
+  assert.deepEqual(refs, ['C-1209-0742', 'C-1209-0742b', 'C-1209-0742c']);
+  // After a restart on a host without a disk the list is empty again: the next reference is still a new one.
+  orders.clearAll();
+  assert.equal(orders.recordComplaint({ phone: PHONE, text: 'late', now: new Date('2026-12-09T04:43:00Z') }).ref, 'C-1209-0743');
 });
 
 test('free text or voice reaches the same features through the agent: complaint, payment link, menus, tracking', async () => {
@@ -480,7 +495,7 @@ test('free text or voice reaches the same features through the agent: complaint,
     turn('ar', 'لحظة أشوف.', { action: 'order_status' }),
   );
   await handleInbound({ phone: PHONE, text: 'الأكل وصلني بارد' });
-  assert.equal(sentTexts(calls).at(-1).text, 'نعتذر منك وايد على هالشي 🙏\n\nتم تسجيل شكواك برقم C-0001. فريقنا بيراجعها ويتواصل معك قريب.');
+  assert.equal(sentTexts(calls).at(-1).text, `نعتذر منك وايد على هالشي 🙏\n\nتم تسجيل شكواك برقم ${orders.listComplaints()[0].ref}. فريقنا بيراجعها ويتواصل معك قريب.`);
   assert.equal(orders.listComplaints()[0].text, 'الأكل وصل بارد');
 
   await handleInbound({ phone: PHONE, audioId: 'media-1', mimeType: 'audio/ogg' });
@@ -702,7 +717,8 @@ test('with zones, an uncovered area is refused kindly with the list of areas and
   await handleInbound({ phone: PHONE, text: 'place it' });
   assert.equal(sentTexts(calls).at(-1).text, 'Sorry, we do not deliver to Salmiya yet. We deliver to: Jahra, Ardiya. You can also pick up your order from one of our branches.');
   assert.equal(createdOrders.length, 0);
-  assert.match(prompts[0].messages[0].content, /DELIVERY AREAS[\s\S]*- Jahra \/ الجهراء — served by Al Jahra, OPEN now, delivery fee 0\.500 KWD, minimum 2\.000 KWD, ~35 min/);
+  // Areas on the same terms are listed together, with the terms written once.
+  assert.match(prompts[0].messages[0].content, /DELIVERY AREAS[^\n]*\n- Areas served by Al Jahra, OPEN now, delivery fee 0\.500 KWD, minimum 2\.000 KWD, ~35 min: Jahra \/ الجهراء; Ardiya \/ العارضية\n/);
 });
 
 test('a covered area (typed in Arabic) uses the zone fee, and the order carries the zone', async () => {
@@ -833,5 +849,474 @@ test('a voice note over the size cap is never sent for transcription', async () 
     assert.match(sentTexts(calls).at(-1).text, /too long/);
   } finally {
     config.limits.maxVoiceBytes = cap;
+  }
+});
+
+// Promo codes as the website's GET /promotions returns them.
+const PROMOS = [
+  { id: 'p1', code: 'MDAWRA2', titleEn: '2 KD off your next order', titleAr: 'خصم ٢ د.ك على طلبك القادم', type: 'FIXED', value: '2', minOrder: '6', maxDiscount: null },
+  { id: 'p2', code: 'FREEDEL', titleEn: 'Free delivery', titleAr: 'توصيل مجاني', type: 'FREE_DELIVERY', value: '0', minOrder: '2', maxDiscount: null },
+];
+
+test('a promo code is checked against the website, shown in the summary with the total, and sent with the order', async () => {
+  promotions = PROMOS;
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  modelTurns.push(turn('en', 'Let me add that.', { promoCode: 'freedel' }));
+  await handleInbound({ phone: PHONE, text: 'I have a code, freedel' });
+  assert.equal(sentTexts(calls).at(-1).text, 'Let me add that.\n\nCode FREEDEL is added (Free delivery). You will see it in your order summary.');
+  assert.match(prompts[0].messages[0].content, /OFFERS \(promo codes\)\n- MDAWRA2: 2\.000 KWD off on orders of 6\.000 KWD or more/);
+
+  modelTurns.push(turn('en', 'ok', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'that is all' });
+  const review = sentMessages(calls).at(-1).text;
+  assert.match(review, /Subtotal: 3\.000 KWD\nDelivery fee: free with code FREEDEL\n/);
+  assert.match(review, /\nTotal: 3\.000 KWD\n/);
+  assert.match(prompts[1].messages[0].content, /promo code: FREEDEL/);
+  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  assert.equal(createdOrders[0].promoCode, 'FREEDEL');
+  assert.equal(sessions.get(PHONE).promoCode, null, 'the code belongs to that order only');
+});
+
+test('a code below its minimum order is explained and not sent; an unknown code is refused in fixed words', async () => {
+  promotions = PROMOS;
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  modelTurns.push(turn('en', 'Sure.', { promoCode: 'SUMMER' }));
+  await handleInbound({ phone: PHONE, text: 'use code SUMMER' });
+  assert.equal(sentTexts(calls).at(-1).text, 'Sure.\n\nSorry, the code "SUMMER" is not valid or has ended.');
+  assert.equal(sessions.get(PHONE).promoCode, null);
+
+  modelTurns.push(turn('en', 'Placing it!', { promoCode: 'mdawra 2', action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'then MDAWRA 2, and place it' });
+  const review = sentMessages(calls).at(-1).text;
+  assert.match(review, /Code MDAWRA2 is not applied: add 3\.000 KWD more to use it\.\nDelivery fee: 1\.000 KWD/);
+  assert.match(review, /\nTotal: 4\.000 KWD\n/);
+  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+  assert.equal(createdOrders[0].promoCode, undefined, 'the website refuses an order whose code does not apply');
+});
+
+test('a discount comes off the total; if the website refuses the code, the order comes back without it and is not placed', async () => {
+  promotions = PROMOS;
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { cart: [{ menuItemId: 'item-shawarma', quantity: 4, optionIds: ['opt-garlic'] }], promoCode: 'MDAWRA2' });
+  modelTurns.push(turn('en', 'ok', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'place it' });
+  const review = sentMessages(calls).at(-1).text;
+  assert.match(review, /Subtotal: 6\.000 KWD\nDiscount \(code MDAWRA2\): −2\.000 KWD\nDelivery fee: 1\.000 KWD/);
+  assert.match(review, /\nTotal: 5\.000 KWD\n/);
+
+  const mocked = globalThis.fetch;
+  globalThis.fetch = (url, init) =>
+    String(url).endsWith('/orders') && init?.method === 'POST'
+      ? Promise.resolve(new Response(JSON.stringify({ error: 'That promo code is not valid' }), { status: 404 }))
+      : mocked(url, init);
+  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  globalThis.fetch = mocked;
+  const back = sentTexts(calls).at(-1).text;
+  assert.match(back, /^The code MDAWRA2 is no longer valid, so I took it off\. Here is your order again:\n\nPlease check your order:/);
+  assert.match(back, /\nTotal: 7\.000 KWD\n/);
+  assert.equal(createdOrders.length, 0);
+  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+  assert.equal(createdOrders[0].promoCode, undefined);
+});
+
+test('with PROMO_CODES=false the offers are not in the prompt and a code changes nothing', async () => {
+  promotions = PROMOS;
+  config.promoCodes = false;
+  try {
+    Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+    modelTurns.push(turn('en', 'We have no codes on WhatsApp.', { promoCode: 'FREEDEL', action: 'place_order' }));
+    await handleInbound({ phone: PHONE, text: 'code FREEDEL please' });
+    assert.doesNotMatch(prompts[0].messages[0].content, /OFFERS|FREEDEL/);
+    assert.match(sentMessages(calls).at(-1).text, /Delivery fee: 1\.000 KWD/);
+    assert.equal(sessions.get(PHONE).promoCode, null);
+  } finally {
+    config.promoCodes = true;
+  }
+});
+
+test("a block with its own delivery fee is charged that fee, however the customer typed the block", async () => {
+  zones = [ZONE('Sabah Al-Ahmad', 'صباح الأحمد', { blockFees: [{ block: '2', fee: 0.25 }] })];
+  Object.assign(sessions.get(PHONE), deliverySession('Sabah Al-Ahmad'));
+  sessions.get(PHONE).customer.block = 'قطعة ٢';
+  modelTurns.push(turn('en', 'ok', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'place it' });
+  assert.match(sentMessages(calls).at(-1).text, /Delivery fee: 0\.250 KWD[\s\S]*\nTotal: 3\.250 KWD\n/);
+
+  // A change of block after the summary brings a new summary with that block's fee, not an order.
+  modelTurns.push(turn('en', 'ok', { customer: { name: null, area: null, block: '3', street: null, building: null, notes: null }, action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'sorry, block 3' });
+  assert.equal(createdOrders.length, 0);
+  assert.match(sentMessages(calls).at(-1).text, /Delivery fee: 0\.500 KWD[\s\S]*\nTotal: 3\.500 KWD\n/);
+});
+
+test('notes are shown in the summary, reach the kitchen, and belong to that order only', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  sessions.get(PHONE).customer.notes = 'no onions, ring the bell';
+  modelTurns.push(turn('en', 'ok', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'place it' });
+  assert.match(sentMessages(calls).at(-1).text, /\nNotes: no onions, ring the bell\nPayment: cash on delivery\nTotal: 4\.000 KWD\n/);
+  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  assert.equal(createdOrders[0].notes, 'no onions, ring the bell');
+  const { customer } = sessions.get(PHONE);
+  assert.equal(customer.notes, null, 'the next order starts without the old notes');
+  assert.equal(customer.name, 'Sara');
+  assert.equal(customer.street, '10');
+});
+
+test('without a team number, "talk to our team" and a complaint give the restaurant phone instead of a promise', async () => {
+  const team = config.kitchen.whatsappNumber;
+  settings.contactPhone = '+965 22008080';
+  try {
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+    await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
+    assert.equal(sentTexts(calls).at(-1).text, 'I have passed this to the restaurant team; someone will get back to you here shortly. For anything urgent, call +965 22008080.');
+
+    config.kitchen.whatsappNumber = '';
+    await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
+    assert.equal(sentTexts(calls).at(-1).text, 'Our team does not answer in this chat yet. Please call us on +965 22008080 and they will help you right away.');
+    await handleInbound({ phone: PHONE, replyId: 'menu:complaint', text: 'Complaint / support' });
+    await handleInbound({ phone: PHONE, text: 'my order came cold' });
+    assert.equal(sentTexts(calls).at(-1).text, `Your complaint is logged as ${orders.listComplaints()[0].ref}. For a quick answer, please call us on +965 22008080.`);
+    orders.track({ order: { id: 'order-9', orderNumber: 'MD-9', status: 'DELIVERED', total: '3', orderType: 'DELIVERY' }, phone: PHONE, lang: 'ar', paymentMethod: 'CASH' });
+    sessions.get(PHONE).lang = 'ar';
+    await handleInbound({ phone: PHONE, replyId: 'notreceived:order-9', text: 'ليس بعد' });
+    assert.equal(sentTexts(calls).at(-1).text, 'نعتذر منك. اتصل علينا على +965 22008080 عشان نحل الموضوع على طول.');
+    assert.equal(sentTexts(calls).filter((m) => m.to === KITCHEN).length, 1, 'only the first request, sent while a team number was set, reached the team');
+  } finally {
+    config.kitchen.whatsappNumber = team;
+    delete settings.contactPhone;
+  }
+});
+
+test('a customer on a foreign WhatsApp number is asked for a Kuwait mobile; the order carries it and the kitchen sees both', async () => {
+  const ABROAD = '447700900123';
+  Object.assign(sessions.get(ABROAD), deliverySession('Salmiya'), { orderType: 'PICKUP' });
+  modelTurns.push(turn('en', 'Placing it!', { action: 'place_order' }));
+  await handleInbound({ phone: ABROAD, text: 'place it' });
+  assert.equal(sentTexts(calls).at(-1).text, 'Before I place the order I still need: a Kuwait mobile number (8 digits) we can call about the order.');
+  assert.match(prompts[0].messages[0].content, /Still missing: phone/);
+
+  modelTurns.push(turn('en', 'Thanks!', { customer: { name: null, phone: '+965 5000 1234', area: null, block: null, street: null, building: null, notes: null } }));
+  await handleInbound({ phone: ABROAD, text: 'my kuwait number is 5000 1234' });
+  assert.match(sentMessages(calls).at(-1).text, /^Please check your order:/);
+  await handleInbound({ phone: ABROAD, replyId: 'order:confirm', text: 'Confirm order' });
+  assert.equal(createdOrders[0].customerPhone, '50001234');
+  assert.equal(createdOrders[0].notes, 'WhatsApp: +447700900123');
+});
+
+test('when the website does not answer: a short apology, never silence; with an earlier copy of the menu, service goes on', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  const mocked = globalThis.fetch;
+  const down = (url, init) => (String(url).includes('mdawra.test') ? Promise.resolve(new Response('{}', { status: 503 })) : mocked(url, init));
+  const cacheSeconds = config.mdawra.cacheSeconds;
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    globalThis.fetch = down;
+    await assert.rejects(handleInbound({ phone: PHONE, text: 'two shawarma please' }), /503/);
+    assert.equal(sentTexts(calls).at(-1).text, 'Sorry, something went wrong on our side. Please send that again in a moment.');
+    assert.equal(prompts.length, 0);
+
+    // Every answer is kept past its expiry as a last copy.
+    config.mdawra.cacheSeconds = 0;
+    globalThis.fetch = mocked;
+    modelTurns.push(turn('en', 'First answer.'));
+    await handleInbound({ phone: PHONE, text: 'what do you have' });
+    globalThis.fetch = down;
+    modelTurns.push(turn('en', 'Second answer.'));
+    await handleInbound({ phone: PHONE, text: 'and drinks?' });
+    assert.equal(sentTexts(calls).at(-1).text, 'Second answer.');
+    assert.match(prompts.at(-1).messages[0].content, /Chicken Shawarma/);
+  } finally {
+    globalThis.fetch = mocked;
+    config.mdawra.cacheSeconds = cacheSeconds;
+    console.error = realError;
+  }
+});
+
+test('an emoji reaction or a WhatsApp system notice is not a message to answer', () => {
+  assert.deepEqual(wa.extractInput({ type: 'reaction', reaction: { message_id: 'wamid.1', emoji: '👍' } }), { text: '', ignore: true });
+  assert.deepEqual(wa.extractInput({ type: 'system', system: { body: 'User changed number' } }), { text: '', ignore: true });
+});
+
+test('a code that ends between the summary and the confirmation: nothing is placed at a total the customer did not see', async () => {
+  promotions = PROMOS;
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { promoCode: 'FREEDEL' });
+  modelTurns.push(turn('en', 'ok', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'place it' });
+  assert.match(sentMessages(calls).at(-1).text, /\nTotal: 3\.000 KWD\n/);
+
+  promotions = [];
+  mdawra.clearCache('promotions');
+  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  const back = sentTexts(calls).at(-1).text;
+  assert.match(back, /^Sorry, the code "FREEDEL" is not valid or has ended\.\n\nPlease check your order:/);
+  assert.match(back, /Delivery fee: 1\.000 KWD[\s\S]*\nTotal: 4\.000 KWD\n/);
+  assert.equal(createdOrders.length, 0);
+  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+});
+
+test('REMOVE takes the code off; an empty promoCode from the model changes nothing', async () => {
+  promotions = PROMOS;
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { promoCode: 'FREEDEL' });
+  modelTurns.push(turn('en', 'Anything else?', { promoCode: '' }));
+  await handleInbound({ phone: PHONE, text: 'one more cola maybe' });
+  assert.equal(sessions.get(PHONE).promoCode, 'FREEDEL');
+  assert.equal(sentTexts(calls).at(-1).text, 'Anything else?');
+  modelTurns.push(turn('en', 'Sure.', { promoCode: 'REMOVE' }));
+  await handleInbound({ phone: PHONE, text: 'take the code off' });
+  assert.equal(sessions.get(PHONE).promoCode, null);
+  assert.equal(sentTexts(calls).at(-1).text, 'Sure.\n\nThe promo code is removed.');
+});
+
+test('a rating is read only from a short answer that is a rating, typed or spoken', () => {
+  for (const [said, rating] of [['5', 5], ['٤', 4], ['4/5', 4], ['3 stars', 3], ['five', 5], ['خمسة', 5], ['four out of five', 4], ['⭐⭐⭐', 3], [' 2 ', 2]]) {
+    assert.equal(ratingFrom(said), rating, said);
+  }
+  for (const said of ['I want 2 burgers', '2 burgers please', 'واحد برقر', '10', '0', 'great', '', 'call me on 55512345']) {
+    assert.equal(ratingFrom(said), null, said);
+  }
+});
+
+test('a customer who orders again instead of rating is served: the message is never kept as a rating or a comment', async () => {
+  const delivered = () => orders.track({ order: { id: 'order-9', orderNumber: 'MD-0009', orderType: 'DELIVERY', total: '3.000', status: 'DELIVERED' }, phone: PHONE, lang: 'en', paymentMethod: 'CASH' });
+  delivered();
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', feedback: { orderId: 'order-9', stage: 'RATING' } });
+  modelTurns.push(turn('en', 'Two shawarma with garlic, added.', { add: [{ item: 1, quantity: 2, options: ['1a'] }] }));
+  await handleInbound({ phone: PHONE, text: 'I want 2 shawarma with garlic please' });
+  assert.equal(sentTexts(calls).at(-1).text, 'Two shawarma with garlic, added.');
+  assert.equal(sessions.get(PHONE).feedback, null);
+  assert.deepEqual(orders.listFeedback(), []);
+
+  // A cart sent from the menu page while "any comments?" is open is an order, not a comment.
+  Object.assign(sessions.get(PHONE), { feedback: { orderId: 'order-9', stage: 'COMMENT', rating: 5 } });
+  modelTurns.push(turn('en', 'Thanks! Delivery or pickup?'));
+  await handleInbound({ phone: PHONE, text: '', pageCart: [{ menuItemId: 'item-cola', quantity: 2, optionIds: [] }] });
+  assert.equal(sentTexts(calls).at(-1).text, 'Thanks! Delivery or pickup?');
+  assert.deepEqual(orders.listFeedback(), []);
+  assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-cola', quantity: 2, optionIds: [] }]);
+
+  // One reminder for a short answer that is not a number; after that the customer is no longer held.
+  Object.assign(sessions.get(PHONE), { feedback: { orderId: 'order-9', stage: 'RATING' } });
+  await handleInbound({ phone: PHONE, text: 'thanks' });
+  assert.match(sentTexts(calls).at(-1).text, /Please reply with a number from 1 to 5/);
+  modelTurns.push(turn('en', 'You are welcome!'));
+  await handleInbound({ phone: PHONE, text: 'ok' });
+  assert.equal(sentTexts(calls).at(-1).text, 'You are welcome!');
+  assert.equal(sessions.get(PHONE).feedback, null);
+});
+
+test('a "received" button for another customer\'s order does nothing', async () => {
+  orders.track({ order: { id: 'order-8', orderNumber: 'MD-0008', orderType: 'DELIVERY', total: '3.000' }, phone: '96566660000', lang: 'en', paymentMethod: 'CASH' });
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  modelTurns.push(turn('en', 'How can I help?'));
+  await handleInbound({ phone: PHONE, replyId: 'received:order-8', text: 'Yes, received' });
+  assert.equal(sessions.get(PHONE).feedback ?? null, null);
+  assert.notEqual(orders.get('order-8'), null);
+});
+
+test('when the website does not answer an order in time, the customer is not told to try again (it may have gone through)', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { awaitingConfirmation: true });
+  const mocked = globalThis.fetch;
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    globalThis.fetch = (url, init = {}) =>
+      String(url).endsWith('/orders') && init.method === 'POST'
+        ? Promise.reject(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }))
+        : mocked(url, init);
+    await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  } finally {
+    globalThis.fetch = mocked;
+    console.error = realError;
+  }
+  const reply = sentTexts(calls).at(-1).text;
+  assert.match(reply, /cannot confirm that your order went through/);
+  assert.match(reply, /do not send it again yet/);
+  assert.doesNotMatch(reply, /try again in a moment/);
+  // Nothing is lost: once they have checked, a second confirmation places it.
+  assert.equal(sessions.get(PHONE).cart.length, 1);
+  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+});
+
+test('an item that sold out after the summary is taken off and the order is shown again, not placed', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), {
+    cart: [
+      { menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] },
+      { menuItemId: 'item-cola', quantity: 2, optionIds: [] },
+    ],
+  });
+  modelTurns.push(turn('en', 'ok', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'place it' });
+  assert.match(sentMessages(calls).at(-1).text, /2\. 2 × Cola — 1\.000 KWD/);
+
+  const cola = menu[1].items[0];
+  cola.isOutOfStock = true;
+  mdawra.clearCache('menu');
+  try {
+    await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+    const back = sentTexts(calls).at(-1).text;
+    assert.match(back, /^Some items in your cart are no longer available and were left out\.\n\nPlease check your order:\n1\. 2 × Chicken Shawarma \(Garlic\) — 3\.000 KWD\nSubtotal: 3\.000 KWD/);
+    assert.equal(createdOrders.length, 0);
+    assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
+    await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+    assert.deepEqual(createdOrders[0].items, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
+  } finally {
+    delete cola.isOutOfStock;
+    mdawra.clearCache('menu');
+  }
+});
+
+test('"use this code and confirm" with a code that is refused shows the order again instead of placing it', async () => {
+  promotions = PROMOS;
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { awaitingConfirmation: true });
+  modelTurns.push(turn('en', 'ok', { promoCode: 'NOPE10', action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'use code nope10 and confirm' });
+  const reply = sentMessages(calls).at(-1).text;
+  assert.match(reply, /^Sorry, the code "NOPE10" is not valid or has ended\.\n\nPlease check your order:/);
+  assert.equal(createdOrders.length, 0);
+  assert.equal(sessions.get(PHONE).awaitingConfirmation, true);
+});
+
+test('"track my order" while the website is down says so, never "you have no orders"', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', lastOrderId: 'order-1', lastOrderNumber: 'MD-1001' });
+  const mocked = globalThis.fetch;
+  try {
+    globalThis.fetch = (url, init) => (String(url).includes('/orders/track/') ? Promise.resolve(new Response('{}', { status: 503 })) : mocked(url, init));
+    await handleInbound({ phone: PHONE, replyId: 'menu:track', text: 'Track my order' });
+  } finally {
+    globalThis.fetch = mocked;
+  }
+  assert.equal(sentTexts(calls).at(-1).text, 'I cannot reach the order system right now. Please ask again in a moment.');
+});
+
+test('asking for the menu link is not answered with the payment link message', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'ar' });
+  modelTurns.push(turn('ar', 'تفضل', { action: 'browse_menu' }));
+  await handleInbound({ phone: PHONE, text: 'ابي رابط المنيو' });
+  assert.equal(prompts.length, 1, 'the agent answered it');
+  assert.equal(sentMessages(calls).at(-1).type, 'interactive');
+});
+
+test('a restaurant that only offers pickup never takes a delivery order, whatever the model answers', async () => {
+  branches = [JAHRA];
+  settings.deliveryEnabled = 'false';
+  mdawra.clearCache();
+  try {
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }] });
+    modelTurns.push(turn('en', 'Noted.', { customer: { name: 'Sara', area: 'Salmiya', block: '4', street: '5', building: '12', notes: null }, orderType: 'DELIVERY', paymentMethod: 'CASH' }));
+    await handleInbound({ phone: PHONE, text: 'Sara, deliver to Salmiya block 4 street 5 building 12, cash' });
+    assert.match(prompts[0].messages[0].content, /Pickup only: we do not deliver right now/);
+    assert.match(prompts[0].messages[0].content, /ORDER DRAFT \(PICKUP/);
+    assert.doesNotMatch(prompts[0].messages[0].content, /Delivery needs area, block, street and building/);
+    assert.equal(sessions.get(PHONE).orderType, 'PICKUP');
+    assert.equal(createdOrders.length, 0);
+  } finally {
+    settings.deliveryEnabled = 'true';
+    mdawra.clearCache();
+  }
+});
+
+test('a map pin sent after the summary brings the summary again before anything is placed', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { awaitingConfirmation: true });
+  modelTurns.push(turn('en', 'Thanks for the pin!', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, location: { lat: 29.33, lng: 48.07, label: null } });
+  assert.match(sentMessages(calls).at(-1).text, /Please check your order:[\s\S]*\(map pin received\)/);
+  assert.equal(createdOrders.length, 0);
+  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  assert.equal(createdOrders[0].deliveryLat, 29.33);
+});
+
+test('a "200" from the website that is not JSON, or a menu that is not a list, is an outage and never becomes the menu', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  const mocked = globalThis.fetch;
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    globalThis.fetch = (url, init) => (String(url).includes('/categories') ? Promise.resolve(new Response('<html>Starting up…</html>', { status: 200 })) : mocked(url, init));
+    await assert.rejects(handleInbound({ phone: PHONE, text: 'two shawarma please' }), /did not answer with JSON/);
+    assert.equal(sentTexts(calls).at(-1).text, 'Sorry, something went wrong on our side. Please send that again in a moment.');
+    globalThis.fetch = (url, init) => (String(url).includes('/categories') ? Promise.resolve(new Response('{"error":"x"}', { status: 200 })) : mocked(url, init));
+    await assert.rejects(handleInbound({ phone: PHONE, text: 'two shawarma please' }), /did not answer with a list/);
+    assert.equal(prompts.length, 0);
+  } finally {
+    globalThis.fetch = mocked;
+    console.error = realError;
+  }
+});
+
+test('customers writing at the same moment share one request to the website for the menu', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  Object.assign(sessions.get('96550002222'), { greeted: true, lang: 'en' });
+  modelTurns.push(turn('en', 'One.'), turn('en', 'Two.'));
+  await Promise.all([handleInbound({ phone: PHONE, text: 'what do you have' }), handleInbound({ phone: '96550002222', text: 'what do you have' })]);
+  assert.equal(calls.filter((c) => c.url.endsWith('/categories')).length, 1);
+});
+
+test('a conversation that went quiet is cut down to the customer and their last order; the chat and the cart are not kept for ever', () => {
+  const old = sessions.get('96550003333', 'Old');
+  Object.assign(old, { lang: 'ar', cart: [{ menuItemId: 'item-cola', quantity: 1, optionIds: [] }], lastOrderNumber: 'MD-0001', customer: { ...old.customer, name: 'Old', notes: 'ring the bell' } });
+  sessions.remember(old, 'user', 'hello');
+  sessions.save(old);
+  old.updatedAt = Date.now() - (config.whatsapp.sessionTtlMinutes + 1) * 60 * 1000;
+  const busy = sessions.get(PHONE);
+  for (let i = 0; i < 200; i += 1) sessions.save(busy);
+  // Read back without a name, as the sweep left it (a new message would renew it the same way).
+  const kept = sessions.peek('96550003333');
+  assert.deepEqual([kept.history, kept.cart, kept.lang, kept.customer.name, kept.customer.notes, kept.lastOrderNumber], [[], [], 'ar', 'Old', null, 'MD-0001']);
+});
+
+test('"describe the problem" waits only for the next message: an order typed after opening the menu is not logged as a complaint', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  await handleInbound({ phone: PHONE, replyId: 'menu:complaint', text: 'Complaint / support' });
+  assert.equal(sessions.get(PHONE).complaint?.stage, 'DESCRIBE');
+  await handleInbound({ phone: PHONE, text: 'menu' });
+  assert.equal(sessions.get(PHONE).complaint, null);
+  modelTurns.push(turn('en', 'Two shawarma with garlic, added.', { add: [{ item: 1, quantity: 2, options: ['1a'] }] }));
+  await handleInbound({ phone: PHONE, text: 'two shawarma with garlic' });
+  assert.equal(sentTexts(calls).at(-1).text, 'Two shawarma with garlic, added.');
+  assert.deepEqual(orders.listComplaints(), []);
+
+  // A greeting closes it too.
+  await handleInbound({ phone: PHONE, replyId: 'menu:complaint', text: 'Complaint / support' });
+  await handleInbound({ phone: PHONE, text: 'hello' });
+  assert.equal(sessions.get(PHONE).complaint, null);
+});
+
+test('a busy moment at OpenAI is tried once more before the customer hears "assistant offline"; a refused request is not', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  const mocked = globalThis.fetch;
+  const realWarn = console.warn;
+  const realError = console.error;
+  console.warn = () => {};
+  console.error = () => {};
+  let chatCalls = 0;
+  try {
+    globalThis.fetch = (url, init) => {
+      if (!String(url).endsWith('/chat/completions')) return mocked(url, init);
+      chatCalls += 1;
+      return chatCalls === 1 ? Promise.resolve(new Response(JSON.stringify({ error: { message: 'overloaded' } }), { status: 503 })) : mocked(url, init);
+    };
+    modelTurns.push(turn('en', 'Here I am.'));
+    await handleInbound({ phone: PHONE, text: 'what do you have' });
+    assert.equal(chatCalls, 2);
+    assert.equal(sentTexts(calls).at(-1).text, 'Here I am.');
+
+    chatCalls = 0;
+    globalThis.fetch = (url, init) => {
+      if (!String(url).endsWith('/chat/completions')) return mocked(url, init);
+      chatCalls += 1;
+      return Promise.resolve(new Response(JSON.stringify({ error: { message: 'bad request' } }), { status: 400 }));
+    };
+    await handleInbound({ phone: PHONE, text: 'and drinks?' });
+    assert.equal(chatCalls, 1);
+    assert.match(sentTexts(calls).at(-1).text, /assistant is offline/);
+  } finally {
+    globalThis.fetch = mocked;
+    console.warn = realWarn;
+    console.error = realError;
   }
 });

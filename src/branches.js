@@ -96,6 +96,7 @@ export const getZones = async () => {
 // Same loose matching as the website: case, "Al-" prefixes and Arabic letter forms do not matter.
 const normaliseArea = (text) =>
   String(text || '')
+    .trim()
     .toLowerCase()
     .replace(/[أإآ]/g, 'ا')
     .replace(/ة/g, 'ه')

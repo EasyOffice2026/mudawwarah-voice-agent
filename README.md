@@ -2,7 +2,7 @@
 
 A standalone WhatsApp sales agent for Mudawwarah restaurant. Customers send voice notes (or text) in Kuwaiti/Gulf Arabic, Arabic or English; the agent knows the complete live menu with prices, sells, takes the order, sends a payment link, forwards the order to the kitchen and follows up until the customer has rated the food and service.
 
-It runs next to the existing Mdawra ordering platform and talks to it only through its public API (`/categories`, `/settings`, `/orders`, `/orders/track/:id`) — no shared database.
+It runs next to the existing Mdawra ordering platform and talks to it only through its public API (`/categories`, `/settings`, `/pickup-locations`, `/zones`, `/promotions`, `/orders`, `/orders/track/:id`) — no shared database.
 
 ## Customer journey
 
@@ -11,12 +11,17 @@ It runs next to the existing Mdawra ordering platform and talks to it only throu
 | Voice note arrives | Downloaded from Meta, transcribed with OpenAI (gpt-4o-mini-transcribe; Arabic/English, never translated). |
 | Selling | The agent (OpenAI, strict JSON output) answers from the live catalogue: describes items, states prices, suggests one relevant extra, asks for required options (size, sauce…). It can only reference catalogue numbers/option codes, and every item, option and price is validated server-side. Asked for pictures, it sends up to three menu photos captioned with name and price. Repeating an item updates its quantity instead of adding a duplicate. |
 | Order details | Name, delivery/pickup, Kuwait address (area, block, street, building), payment method — collected conversationally, one or two questions at a time. A WhatsApp location pin is accepted: it is sent to Mdawra as `deliveryLat`/`deliveryLng` and to the kitchen as a Google Maps link. Stickers and files get a short "text, voice or location" reply. |
-| Finalise | The system shows the exact order from the real cart (items, delivery fee, address, payment) with **Confirm order** / **Change something** buttons. Only a confirmation (button or "yes") creates it through the Mdawra API (`channel: WHATSAPP`); any change after the review triggers a new review. |
+| Promo codes | A code the customer gives is checked against the codes running on the website (`/promotions`) and confirmed or refused in fixed words, never by the model. The summary shows what it takes off; a code below its minimum order is explained and left out. The website prices the real order. `PROMO_CODES=false` turns this off. |
+| Finalise | The system shows the exact order from the real cart (items, discount, delivery fee, address, notes, payment and the **total**, worked out the way the website charges it, including an area's per-block delivery fee) with **Confirm order** / **Change something** buttons. Only a confirmation (button or "yes") creates it through the Mdawra API (`channel: WHATSAPP`); any change after the review triggers a new review. |
 | Payment | With `PAYMENT_PROVIDER=website` (how the restaurant is paid today) the order is placed through the website, which answers with its own payment page for that order (Tap: KNET / cards / Apple Pay). That link is sent in the chat; the website keeps the order from the kitchen until it is paid, and so does this service. Only the ways to pay the restaurant has switched on are offered, and nothing falls back to cash. A MyFatoorah link made here (`myfatoorah`) and cash / card on delivery are also supported. |
 | Kitchen | The order appears in the Mdawra admin orders panel as usual; optionally a summary is also sent to `KITCHEN_WHATSAPP_NUMBER`. |
+| Team | "Talk to our team", a complaint or "order not received" alerts `KITCHEN_WHATSAPP_NUMBER`. Without that number nobody is alerted, so the customer is given the restaurant's phone (`contactPhone` in the website settings) instead of "someone will get back to you". |
+| Foreign numbers | The website takes orders for Kuwait mobile numbers only. A customer writing from a foreign WhatsApp number is asked for a Kuwait mobile; the order carries it, and the WhatsApp number goes in the order notes. |
 | Status updates | The service polls the order status; the customer is told when the kitchen confirms, when it is being prepared, when it is ready / on its way and when delivered. |
 | Receipt | On delivery (or ready-for-pickup) the customer gets Yes/No buttons to confirm receipt; a "not received" answer alerts the kitchen immediately. |
-| Feedback | 1–5 rating, then free-text comments on the food, delivery and service. Stored in `DATA_DIR/feedback.json`, forwarded to the kitchen number, and available at `GET /feedback` (Bearer `ADMIN_TOKEN`). |
+| Feedback | 1–5 rating (typed, spoken or as stars), then free-text comments on the food, delivery and service. A customer who orders again instead of answering is served: only a short answer that is a rating counts as one, they are reminded once, and a tap or a cart ends the questions. Stored in `DATA_DIR/feedback.json`, forwarded to the kitchen number, and available at `GET /feedback` (Bearer `ADMIN_TOKEN`). |
+| Menu changes | An item that sells out or leaves the menu while it is in a cart is taken off, the customer is told, and the order is shown again before anything is placed. An item that needs a choice (a required sauce or size) is never put in the cart without it, whichever way it was picked. |
+| Slow or silent website | Menu, settings, areas and codes are kept for `MENU_CACHE_SECONDS` and the last copy is used while the website does not answer. An order is given two minutes; if the website still has not answered, the customer is told the order could not be confirmed and to check before sending it again, never "try again" (it may have gone through). |
 
 Replies are sent as text. Set `VOICE_REPLIES=true` to also answer voice notes with a spoken voice note (OpenAI TTS, OGG/Opus).
 
@@ -40,14 +45,15 @@ npm test
 | `OPENAI_API_KEY` | Transcription, sales agent and TTS. `CHAT_MODEL`, `TRANSCRIBE_MODEL`, `TTS_MODEL`, `TTS_VOICE`, `VOICE_REPLIES` tune it. |
 | `PAYMENT_PROVIDER` | `website`: the restaurant's website takes the payment on its own page (Tap); no gateway key is kept here. Or `myfatoorah` (needs `MYFATOORAH_API_KEY`, `MYFATOORAH_BASE_URL` — use `https://api.myfatoorah.com` in production), `mock` for demos, or `none`. |
 | `PUBLIC_URL` | Public base URL of this service; payment callbacks return to `PUBLIC_URL/payments/callback`. |
-| `KITCHEN_WHATSAPP_NUMBER` | Optional WhatsApp number that receives new orders, payment confirmations, problems and feedback. |
+| `KITCHEN_WHATSAPP_NUMBER` | Optional WhatsApp number that receives new orders, payment confirmations, complaints, "talk to our team" requests and feedback. `/health` shows `team: false` without it. Meta delivers these notices only while that number has written to the bot in the last 24 hours (send it any message once a day), until an approved message template is used. |
+| `PROMO_CODES` | `false` stops promo codes being taken on WhatsApp (default: on, using the website's running codes). |
 | `ORDER_POLL_SECONDS` | How often order status is checked (default 30). |
 | `DATA_DIR` | Directory for `sessions.json`, `orders.json`, `feedback.json` so a restart loses nothing. |
 | `ADMIN_TOKEN` | Protects `GET /feedback`. |
 | `MESSAGES_PER_HOUR`, `MAX_VOICE_KB` | Cost guards (defaults 60 and 1024). A number that sends more than 60 messages in an hour gets one "pausing" notice, and its further messages are dropped without any OpenAI call until the hour has room. A voice note over 1 MB (about eight minutes) is not transcribed; the customer is asked for a shorter one. Also set a monthly spend limit in the OpenAI dashboard: these guard one number, not the whole bill. |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_ORDER_FLOW_ID`, `WHATSAPP_ORDER_FLOW_MODE` | The WhatsApp order form (`npm run flow:sync`); `draft` mode until Meta allows publishing. |
 | `WHATSAPP_CATALOG_ID`, `WHATSAPP_CATALOG_TOKEN`, `CATALOG_SITE_URL` | The WhatsApp catalogue (`npm run catalog:sync`). |
-| `MENU_PAGE`, `MENU_LINK_SECRET` | The web menu page sent as a link in the chat; needs an https `PUBLIC_URL`. |
+| `MENU_PAGE`, `MENU_LINK_SECRET` | The web menu page sent as a link in the chat (photos, quantities, each item's sauces and extras, cart); needs an https `PUBLIC_URL`. |
 
 ## Deploy
 

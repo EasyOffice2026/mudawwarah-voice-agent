@@ -23,23 +23,72 @@ test('a menu link is signed for one phone, cannot be altered and expires after 2
 });
 
 test('the page cart becomes cart lines from the live menu; prices never come from the page', () => {
-  const lines = cartFromPage(
-    [{ id: 'item-shawarma', qty: 2, price: 0.001 }, { id: 'item-cola', qty: 99 }, { id: 'item-hidden', qty: 1 }, { id: 'nope', qty: 1 }, { id: 'item-cola', qty: 1 }, { id: 'x', qty: 0 }],
+  const { lines, incomplete } = cartFromPage(
+    [{ id: 'item-shawarma', qty: 2, opts: ['opt-garlic'], price: 0.001 }, { id: 'item-cola', qty: 99 }, { id: 'item-hidden', qty: 1 }, { id: 'nope', qty: 1 }, { id: 'item-cola', qty: 1 }, { id: 'x', qty: 0 }],
     menu,
   );
   assert.deepEqual(lines, [
-    { menuItemId: 'item-shawarma', quantity: 2, optionIds: [] },
+    { menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] },
     { menuItemId: 'item-cola', quantity: 20, optionIds: [] },
   ]);
+  assert.deepEqual(incomplete, []);
+});
+
+test('options chosen on the page are checked against the item: its own options only, within each group limit', () => {
+  const { lines, incomplete } = cartFromPage(
+    [
+      // Two sauces where the group takes one, an option of nothing, and an extra: one sauce and the extra stay.
+      { id: 'item-shawarma', qty: 1, opts: ['opt-garlic', 'opt-tahini', 'opt-nope', 'opt-cheese'] },
+      // The same item with other options is its own line; an exact repeat is not added twice.
+      { id: 'item-shawarma', qty: 3, opts: ['opt-tahini'] },
+      { id: 'item-shawarma', qty: 5, opts: ['opt-tahini'] },
+      // A cola has no options: whatever is sent with it is dropped.
+      { id: 'item-cola', qty: 2, opts: ['opt-cheese'] },
+    ],
+    menu,
+  );
+  assert.deepEqual(lines, [
+    { menuItemId: 'item-shawarma', quantity: 1, optionIds: ['opt-garlic', 'opt-cheese'] },
+    { menuItemId: 'item-shawarma', quantity: 3, optionIds: ['opt-tahini'] },
+    { menuItemId: 'item-cola', quantity: 2, optionIds: [] },
+  ]);
+  assert.deepEqual(incomplete, []);
+
+  // A group that allows two picks keeps two.
+  const twoSauces = [{ id: 'c', nameEn: 'Mains', items: [{ id: 'i', nameEn: 'Wrap', price: '1', options: [
+    { id: 'a', nameEn: 'Garlic', groupEn: 'Sauce', maxSelect: 2 }, { id: 'b', nameEn: 'Hot', groupEn: 'Sauce', maxSelect: 2 }, { id: 'c', nameEn: 'Mayo', groupEn: 'Sauce', maxSelect: 2 },
+  ] }] }];
+  assert.deepEqual(cartFromPage([{ id: 'i', qty: 1, opts: ['a', 'b', 'c'] }], twoSauces).lines, [{ menuItemId: 'i', quantity: 1, optionIds: ['a', 'b'] }]);
+
+  // Sent without its required sauce (an old copy of the page): not a cart line, reported so the chat can ask.
+  assert.deepEqual(cartFromPage([{ id: 'item-shawarma', qty: 2 }, { id: 'item-cola', qty: 1 }], menu), {
+    lines: [{ menuItemId: 'item-cola', quantity: 1, optionIds: [] }],
+    incomplete: [{ menuItemId: 'item-shawarma', quantity: 2 }],
+  });
 });
 
 test('the page embeds the menu, the current cart and the language, and cannot be broken by menu text', () => {
   const tricky = [{ id: 'c', nameEn: 'Mains', items: [{ id: 'i1', nameEn: 'Pie </script><script>alert(1)</script>', price: '1', image: { thumbnailUrl: 'https://cdn.test/t.png' } }] }];
   const html = renderMenuPage({ categories: tricky, cart: [{ menuItemId: 'i1', quantity: 3, optionIds: [] }], lang: 'ar', token: 't', minimumOrder: '2.000' });
+  // The restaurant's name (from its website settings) goes into the page as text, never as markup.
+  const named = renderMenuPage({ categories: tricky, lang: 'en', token: 't', restaurantName: 'Mud <img src=x onerror=alert(1)> & Co' });
+  assert.match(named, /<title>Mud &lt;img src=x onerror=alert\(1\)&gt; &amp; Co menu<\/title>/);
+  assert.equal(named.includes('<img src=x'), false);
+  // Items carry their option groups, and a cart line made in the chat with options is on the page too: the page
+  // replaces the chat's cart on "Send order", so a line it did not show would be lost.
+  const withOptions = JSON.parse(
+    renderMenuPage({ categories: menu, cart: [{ menuItemId: 'item-shawarma', quantity: 1, optionIds: ['opt-tahini', 'opt-cheese'] }], lang: 'en', token: 't' }).match(/<script id="data" type="application\/json">([\s\S]*?)<\/script>/)[1],
+  );
+  assert.deepEqual(withOptions.cart, [{ id: 'item-shawarma', qty: 1, opts: ['opt-tahini', 'opt-cheese'] }]);
+  assert.deepEqual(withOptions.menu[0].items[0].groups, [
+    { en: 'Sauce', ar: 'الصوص', required: true, limit: 1, options: [{ id: 'opt-garlic', en: 'Garlic', ar: 'ثوم', price: 0 }, { id: 'opt-tahini', en: 'Tahini', ar: 'طحينة', price: 0 }] },
+    { en: 'Extras', ar: 'إضافات', required: false, limit: 1, options: [{ id: 'opt-cheese', en: 'Extra cheese', ar: 'جبن إضافي', price: 0.25 }] },
+  ]);
+  assert.deepEqual(withOptions.menu[1].items[0].groups, []);
   assert.match(html, /<html lang="ar" dir="rtl">/);
   assert.doesNotMatch(html, /<\/script><script>alert/);
   const data = JSON.parse(html.match(/<script id="data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
-  assert.deepEqual(data.cart, { i1: 3 });
+  assert.deepEqual(data.cart, [{ id: 'i1', qty: 3, opts: [] }]);
   assert.equal(data.minimum, 2);
   assert.equal(data.menu[0].items[0].img, 'https://cdn.test/t.png');
   assert.equal(data.menu[0].items[0].en, 'Pie </script><script>alert(1)</script>');
@@ -110,7 +159,7 @@ test('the page opens for a valid link and refuses an expired or forged one', asy
   assert.equal(ok.status, 200);
   const html = await ok.text();
   assert.match(html, /Chicken Shawarma/);
-  assert.match(html, /"cart":\{"item-cola":2\}/);
+  assert.match(html, /"cart":\[\{"id":"item-cola","qty":2,"opts":\[\]\}\]/);
 
   const expired = await fetch(`${base}/m/${createMenuToken(PHONE, Date.now() - 48 * 3600 * 1000)}`);
   assert.equal(expired.status, 403);
@@ -123,16 +172,23 @@ test('"Send order" puts the cart in the chat, the agent carries on, and the page
   const res = await fetch(`${base}/m/${createMenuToken(PHONE)}/order`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ items: [{ id: 'item-shawarma', qty: 2 }, { id: 'item-cola', qty: 3 }] }),
+    body: JSON.stringify({ items: [{ id: 'item-shawarma', qty: 2, opts: ['opt-garlic', 'opt-cheese'] }, { id: 'item-cola', qty: 3 }] }),
   });
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true, whatsapp: 'https://wa.me/15551783581' });
   assert.deepEqual(sessions.get(PHONE).cart, [
-    { menuItemId: 'item-shawarma', quantity: 2, optionIds: [] },
+    { menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic', 'opt-cheese'] },
     { menuItemId: 'item-cola', quantity: 3, optionIds: [] },
   ]);
-  assert.equal(prompts[0].messages.at(-1).content, '[Sent a cart from the menu page: 2 × Chicken Shawarma, 3 × Cola]');
+  assert.equal(prompts[0].messages.at(-1).content, '[Sent a cart from the menu page: 2 × Chicken Shawarma (Garlic, Extra cheese), 3 × Cola]');
   assert.equal(sentTexts(calls).at(-1).text, 'Great choice! Delivery or pickup?');
+
+  // An old copy of the page sends the shawarma without its sauce: it is not added, and the agent is told to ask.
+  modelTurns.push(turn('Which sauce would you like, garlic or tahini?'));
+  const old = await fetch(`${base}/m/${createMenuToken(PHONE)}/order`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: [{ id: 'item-shawarma', qty: 2 }, { id: 'item-cola', qty: 1 }] }) });
+  assert.equal(old.status, 200);
+  assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-cola', quantity: 1, optionIds: [] }]);
+  assert.equal(prompts[1].messages.at(-1).content, '[Sent a cart from the menu page: 1 × Cola] [Also wanted, NOT in the cart yet because an option must be chosen first: 2 × Chicken Shawarma. Ask which option they want.]');
 
   const forged = await fetch(`${base}/m/${createMenuToken('96559999999').replace('96559999999', PHONE)}/order`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"items":[{"id":"item-cola","qty":1}]}' });
   assert.equal(forged.status, 403);

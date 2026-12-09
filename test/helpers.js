@@ -76,6 +76,8 @@ export const mockFetch = (routes) => {
         return new Response(JSON.stringify(out.json ?? {}), { status, headers: { 'content-type': 'application/json' } });
       }
     }
+    // No promo codes unless a test sets some up.
+    if (method === 'GET' && String(url).includes('/promotions')) return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
     throw new Error(`unmocked fetch ${method} ${url}`);
   };
   return calls;

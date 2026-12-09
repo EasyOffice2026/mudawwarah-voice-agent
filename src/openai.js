@@ -79,19 +79,35 @@ export const transcribe = async (buffer, mimeType) => {
   return { text: String(data.text || '').trim(), language: languageCode(data.language) };
 };
 
+// A busy moment at OpenAI (429, 5xx) or a dropped connection is tried once more after a short wait, so one hiccup
+// does not reach the customer as "assistant offline". A refused key or request (4xx) and a timeout are not retried.
+const RETRY_WAIT_MS = 600;
+const retryable = (status) => status === 429 || status >= 500;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /** Chat completion constrained to a strict JSON schema; returns the parsed object. */
 export const completeJson = async ({ system, messages, schema, schemaName }) => {
-  const response = await fetch(`${config.openai.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: headers({ 'Content-Type': 'application/json' }),
-    signal: within(60),
-    body: JSON.stringify({
-      model: config.openai.chatModel,
-      temperature: 0.3,
-      messages: [{ role: 'system', content: system }, ...messages],
-      response_format: { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema } },
-    }),
+  const body = JSON.stringify({
+    model: config.openai.chatModel,
+    temperature: 0.3,
+    messages: [{ role: 'system', content: system }, ...messages],
+    response_format: { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema } },
   });
+  const ask = () => fetch(`${config.openai.baseUrl}/chat/completions`, { method: 'POST', headers: headers({ 'Content-Type': 'application/json' }), signal: within(60), body });
+  let response;
+  try {
+    response = await ask();
+  } catch (error) {
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw error;
+    console.warn('[openai] chat request did not get through, trying once more:', error.message);
+    await pause(RETRY_WAIT_MS);
+    response = await ask();
+  }
+  if (!response.ok && retryable(response.status)) {
+    console.warn(`[openai] chat answered ${response.status}, trying once more`);
+    await pause(RETRY_WAIT_MS);
+    response = await ask();
+  }
   if (!response.ok) await fail(response, 'Chat completion');
   const data = await response.json();
   return JSON.parse(data.choices?.[0]?.message?.content || '{}');

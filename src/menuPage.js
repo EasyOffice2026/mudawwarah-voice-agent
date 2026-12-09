@@ -1,15 +1,16 @@
 /**
  * The menu as a small web page served by this bot: photos, categories, +/−
- * quantities and a cart, opened from a button in the WhatsApp chat (in the
+ * quantities, each item's options (sauces, extras) and a cart, opened from a button in the WhatsApp chat (in the
  * phone's browser: WhatsApp has no in-app browser on iPhone). "Send order" posts the cart back here, returns the customer to the chat, and the chat
  * carries on. It needs no Meta approval, unlike the catalogue or WhatsApp Flows.
  *
  * Each link is signed for one customer's phone number and expires, so a cart can
  * only ever reach the chat it was opened from. Prices are never taken from the
- * page: the cart holds item IDs and quantities, and Mdawra prices the order.
+ * page: the cart holds item IDs, option IDs and quantities, and Mdawra prices the order.
  */
 import crypto from 'crypto';
 import { config } from './config.js';
+import { optionGroups } from './agent.js';
 
 const LINK_HOURS = 24;
 
@@ -41,17 +42,33 @@ const orderable = (categories) =>
     .map((category) => ({ ...category, items: (category.items || []).filter((item) => item.isAvailable !== false && !item.isOutOfStock) }))
     .filter((category) => category.items.length);
 
-/** Maps the page's cart ({ id, qty }) onto cart lines; unknown or unavailable items are dropped. */
+const lineKey = (line) => `${line.menuItemId}|${[...line.optionIds].sort().join(',')}`;
+
+/**
+ * Maps the page's cart ([{ id, qty, opts }]) onto cart lines. Unknown or unavailable items are dropped; options
+ * must belong to the item and stay within each group's limit. The same item with different options is two lines.
+ * `incomplete` lists items sent without a required choice (an old copy of the page): they are not added, and the
+ * chat asks for the choice.
+ */
 export const cartFromPage = (items, categories) => {
   const byId = new Map(orderable(categories).flatMap((c) => c.items.map((i) => [i.id, i])));
   const lines = [];
+  const incomplete = [];
   for (const entry of Array.isArray(items) ? items : []) {
     const item = byId.get(String(entry?.id));
     const quantity = Math.min(20, Math.round(Number(entry?.qty) || 0));
-    if (!item || quantity <= 0 || lines.some((l) => l.menuItemId === item.id)) continue;
-    lines.push({ menuItemId: item.id, quantity, optionIds: [] });
+    if (!item || quantity <= 0) continue;
+    const wanted = new Set((Array.isArray(entry?.opts) ? entry.opts : []).map(String));
+    const groups = optionGroups(item.options);
+    const optionIds = groups.flatMap((group) => group.options.filter((o) => wanted.has(o.id)).slice(0, group.limit).map((o) => o.id));
+    const line = { menuItemId: item.id, quantity, optionIds };
+    if (groups.some((group) => group.required && !group.options.some((o) => optionIds.includes(o.id)))) {
+      if (!incomplete.some((l) => l.menuItemId === item.id)) incomplete.push({ menuItemId: item.id, quantity });
+      continue;
+    }
+    if (!lines.some((l) => lineKey(l) === lineKey(line))) lines.push(line);
   }
-  return lines;
+  return { lines, incomplete };
 };
 
 /** What the page needs: categories with items (shown once each), names in both languages, price and photo. */
@@ -72,10 +89,21 @@ const pageMenu = (categories) => {
           dar: item.descriptionAr || '',
           price: Number(item.price),
           img: item.image?.thumbnailUrl || item.image?.url || '',
+          // Sauces, sizes and extras, grouped as on the website: required groups must be chosen before adding.
+          groups: optionGroups(item.options).map((group) => ({
+            en: group.name || 'Extras',
+            ar: group.nameAr || group.name || 'إضافات',
+            required: group.required,
+            limit: group.limit,
+            options: group.options.map((o) => ({ id: o.id, en: o.nameEn, ar: o.nameAr || o.nameEn, price: Number(o.extraPrice) || 0 })),
+          })),
         })),
     }))
     .filter((category) => category.items.length);
 };
+
+// Text placed straight into the page's HTML (the restaurant's name) can never be read as markup.
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 
 // JSON inside <script>: escape "<" so a menu name can never close the tag.
 const safeJson = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
@@ -88,7 +116,8 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
     token,
     minimum: Number(minimumOrder) || 0,
     menu: pageMenu(categories),
-    cart: Object.fromEntries((cart || []).filter((l) => !(l.optionIds || []).length).map((l) => [l.menuItemId, l.quantity])),
+    // Every line, with its options: "Send order" replaces the chat's cart, so a line left out here would be lost.
+    cart: (cart || []).map((l) => ({ id: l.menuItemId, qty: l.quantity, opts: l.optionIds || [] })),
   };
   return `<!doctype html>
 <html lang="${data.lang}" dir="${ar ? 'rtl' : 'ltr'}">
@@ -96,7 +125,7 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>${ar ? 'منيو مدورة' : `${restaurantName} menu`}</title>
+<title>${ar ? 'منيو مدورة' : `${escapeHtml(restaurantName)} menu`}</title>
 <style>
   :root { --brand: #6d0f1f; --brand-soft: #f6e9eb; --text: #1d1d1f; --muted: #6b6b70; --line: #ececef; --bg: #faf8f7; --card: #fff; --ok: #1f7a4d; }
   @media (prefers-color-scheme: dark) {
@@ -144,10 +173,21 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
   .done .tick { width: 64px; height: 64px; border-radius: 50%; background: var(--ok); color: #fff; font-size: 36px; line-height: 64px; margin: 0 auto 16px; }
   .done a { display: inline-block; margin-top: 18px; padding: 13px 22px; border-radius: 14px; background: var(--brand); color: #fff; text-decoration: none; font-weight: 700; }
   .error { color: #c62828; font-size: 14px; margin-top: 8px; text-align: center; }
+  /* Amounts read left to right in Arabic too: "+0.250 KWD", never "KWD 0.250+". */
+  .price, .op, .t, #sum, #total { direction: ltr; unicode-bidi: isolate; }
+  .gh { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 16px 0 4px; font-weight: 600; }
+  .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
+  .opt { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; text-align: start; }
+  .opt .box { flex: none; width: 20px; height: 20px; border-radius: 6px; border: 2px solid var(--muted); }
+  .opt.sel .box { background: var(--brand); border-color: var(--brand); box-shadow: inset 0 0 0 3px var(--card); }
+  .opt .on { flex: 1; min-width: 0; }
+  .opt .op { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .optfoot { display: flex; align-items: center; gap: 12px; margin-top: 18px; }
+  .optfoot .send { flex: 1; }
 </style>
 </head>
 <body>
-<header><h1>${ar ? 'مدورة' : restaurantName}</h1><p id="sub"></p></header>
+<header><h1>${ar ? 'مدورة' : escapeHtml(restaurantName)}</h1><p id="sub"></p></header>
 <nav id="tabs"></nav>
 <main id="menu"></main>
 <div class="bar"><button id="open" disabled><span id="count"></span><span id="sum"></span></button></div>
@@ -159,6 +199,7 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
   <button class="send" id="send"></button>
   <p class="error" id="error" hidden></p>
 </div></div>
+<div class="sheet" id="opts"><div class="panel" id="optPanel"></div></div>
 <script id="data" type="application/json">${safeJson(data)}</script>
 <script>
 (() => {
@@ -167,11 +208,20 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
   const T = ar
     ? { sub: 'اختر الأصناف والكمية، وبعدين أرسل الطلب', add: 'أضف', cart: 'السلة', items: (n) => n + (n === 1 ? ' صنف' : ' أصناف'), view: 'عرض السلة', total: 'المجموع', send: 'أرسل الطلب للواتساب', sending: 'جاري الإرسال…', empty: 'السلة فاضية', min: (m) => 'الحد الأدنى للطلب ' + m + ' — تقدر تكمل بالواتساب.', note: 'رسوم التوصيل (إن وجدت) تنضاف في الواتساب.', doneTitle: 'وصل طلبك للواتساب ✅', doneText: 'ارجع للمحادثة عشان نكمل: التوصيل أو الاستلام والدفع.', back: 'رجوع للواتساب', fail: 'ما قدرنا نرسل الطلب. تأكد من الإنترنت وجرّب مرة ثانية.', expired: 'انتهت صلاحية الرابط. اكتب "منيو" في الواتساب عشان يوصلك رابط جديد.' }
     : { sub: 'Pick your items and quantities, then send your order', add: 'Add', cart: 'Your cart', items: (n) => n + (n === 1 ? ' item' : ' items'), view: 'View cart', total: 'Total', send: 'Send order to WhatsApp', sending: 'Sending…', empty: 'Your cart is empty', min: (m) => 'Minimum order is ' + m + ' — you can still continue in WhatsApp.', note: 'Any delivery fee is added in WhatsApp.', doneTitle: 'Your order is in the chat ✅', doneText: 'Go back to WhatsApp to finish: delivery or pickup, and payment.', back: 'Back to WhatsApp', fail: 'We could not send your order. Check your connection and try again.', expired: 'This link has expired. Type "menu" in WhatsApp to get a new one.' };
+  const X = ar
+    ? { required: 'مطلوب', optional: 'اختياري', upTo: (n) => 'حتى ' + n, addToCart: 'أضف للسلة' }
+    : { required: 'Required', optional: 'Optional', upTo: (n) => 'Up to ' + n, addToCart: 'Add to cart' };
   const money = (v) => v.toFixed(3) + ' KWD';
   const name = (o) => (ar ? o.ar : o.en);
   const alt = (o) => (ar ? o.en : o.ar !== o.en ? o.ar : '');
   const items = new Map(D.menu.flatMap((c) => c.items.map((i) => [i.id, i])));
-  const cart = new Map(Object.entries(D.cart).filter(([id, q]) => items.has(id) && q > 0));
+  // A cart line is an item with its chosen options: the same item with other options is another line.
+  const keyOf = (id, opts) => id + '|' + opts.slice().sort().join(',');
+  const cart = new Map();
+  D.cart.forEach((l) => { if (items.has(l.id) && l.qty > 0) cart.set(keyOf(l.id, l.opts || []), { id: l.id, qty: l.qty, opts: l.opts || [] }); });
+  const optionOf = (i, oid) => { for (const g of i.groups) for (const o of g.options) if (o.id === oid) return o; return null; };
+  const unitOf = (l) => { const i = items.get(l.id); return l.opts.reduce((sum, oid) => { const o = optionOf(i, oid); return sum + (o ? o.price : 0); }, i.price); };
+  const countOf = (id) => { let n = 0; cart.forEach((l) => { if (l.id === id) n += l.qty; }); return n; };
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
   $('sub').textContent = T.sub;
@@ -179,27 +229,99 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
   $('totalLabel').textContent = T.total;
   $('send').textContent = T.send;
 
+  const stepper = (q, onChange) => {
+    const w = el('div', 'qty');
+    const minus = el('button', '', '−');
+    const plus = el('button', '', '+');
+    minus.setAttribute('aria-label', '-');
+    plus.setAttribute('aria-label', '+');
+    minus.onclick = () => onChange(q - 1);
+    plus.onclick = () => onChange(Math.min(20, q + 1));
+    w.append(minus, el('span', '', String(q)), plus);
+    return w;
+  };
+  // On a menu card: a plain item gets Add, then − n +. An item with options opens its options each time, since
+  // each choice of options is its own line; its quantities are changed in the cart.
   const control = (id) => {
     const box = el('div');
-    const q = cart.get(id) || 0;
+    box.dataset.for = id;
+    const i = items.get(id);
+    if (i.groups.length) {
+      const n = countOf(id);
+      const b = el('button', 'add', n ? T.add + ' · ' + n : T.add);
+      b.onclick = () => openOptions(i);
+      box.append(b);
+      return box;
+    }
+    const key = keyOf(id, []);
+    const q = cart.has(key) ? cart.get(key).qty : 0;
     if (!q) {
       const b = el('button', 'add', T.add);
-      b.onclick = () => set(id, 1);
+      b.onclick = () => set(key, { id: id, qty: 1, opts: [] });
       box.append(b);
-    } else {
-      const w = el('div', 'qty');
-      const minus = el('button', '', '−');
-      const plus = el('button', '', '+');
-      minus.setAttribute('aria-label', '-');
-      plus.setAttribute('aria-label', '+');
-      minus.onclick = () => set(id, q - 1);
-      plus.onclick = () => set(id, Math.min(20, q + 1));
-      w.append(minus, el('span', '', String(q)), plus);
-      box.append(w);
-    }
-    box.dataset.for = id;
+    } else box.append(stepper(q, (next) => set(key, { id: id, qty: next, opts: [] })));
     return box;
   };
+
+  // The options of one item: required groups must be chosen, a group never takes more than its limit (a new pick
+  // replaces the oldest), and the button shows what this choice costs.
+  function openOptions(i) {
+    const picked = [];
+    let qty = 1;
+    const panel = $('optPanel');
+    const close = () => $('opts').classList.remove('open');
+    panel.replaceChildren();
+    const head = el('h3');
+    const x = el('button', 'close', '×');
+    x.setAttribute('aria-label', 'close');
+    x.onclick = close;
+    head.append(el('span', '', name(i)), x);
+    panel.append(head);
+    const rows = [];
+    i.groups.forEach((g) => {
+      const gh = el('div', 'gh');
+      gh.append(el('span', '', name(g)), el('span', 'hint', g.required ? X.required : g.limit > 1 ? X.upTo(g.limit) : X.optional));
+      panel.append(gh);
+      g.options.forEach((o) => {
+        const row = el('button', 'opt');
+        row.type = 'button';
+        row.append(el('span', 'box'), el('span', 'on', name(o)), el('span', 'op', o.price ? '+' + money(o.price) : ''));
+        row.onclick = () => {
+          const at = picked.indexOf(o.id);
+          if (at >= 0) picked.splice(at, 1);
+          else {
+            const inGroup = picked.filter((p) => g.options.some((other) => other.id === p));
+            if (inGroup.length >= g.limit) picked.splice(picked.indexOf(inGroup[0]), 1);
+            picked.push(o.id);
+          }
+          paint();
+        };
+        rows.push([o.id, row]);
+        panel.append(row);
+      });
+    });
+    const foot = el('div', 'optfoot');
+    const add = el('button', 'send');
+    const steps = el('div');
+    foot.append(steps, add);
+    panel.append(foot);
+    function paint() {
+      rows.forEach((r) => r[1].classList.toggle('sel', picked.indexOf(r[0]) >= 0));
+      const unit = unitOf({ id: i.id, opts: picked });
+      add.disabled = i.groups.some((g) => g.required && !g.options.some((o) => picked.indexOf(o.id) >= 0));
+      add.textContent = X.addToCart + ' · ' + money(unit * qty);
+      steps.replaceChildren(stepper(qty, (next) => { qty = Math.max(1, next); paint(); }));
+    }
+    add.onclick = () => {
+      const key = keyOf(i.id, picked);
+      const had = cart.has(key) ? cart.get(key).qty : 0;
+      close();
+      set(key, { id: i.id, qty: Math.min(20, had + qty), opts: picked.slice() });
+    };
+    paint();
+    $('opts').classList.add('open');
+  }
+  $('opts').onclick = (e) => { if (e.target.id === 'opts') $('opts').classList.remove('open'); };
 
   // Menu: tabs + sections, built once; only quantity controls re-render.
   D.menu.forEach((c, index) => {
@@ -236,12 +358,12 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
 
   const totals = () => {
     let count = 0, sum = 0;
-    for (const [id, q] of cart) { count += q; sum += items.get(id).price * q; }
+    cart.forEach((l) => { count += l.qty; sum += unitOf(l) * l.qty; });
     return { count, sum };
   };
-  function set(id, q) {
-    if (q > 0) cart.set(id, q); else cart.delete(id);
-    document.querySelectorAll('[data-for="' + id + '"]').forEach((box) => box.replaceWith(control(id)));
+  function set(key, line) {
+    if (line.qty > 0) cart.set(key, line); else cart.delete(key);
+    document.querySelectorAll('[data-for="' + line.id + '"]').forEach((box) => box.replaceWith(control(line.id)));
     refresh();
   }
   function refresh() {
@@ -255,12 +377,15 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
     const lines = $('lines');
     lines.replaceChildren();
     if (!count) lines.append(el('p', 'note', T.empty));
-    for (const [id, q] of cart) {
-      const i = items.get(id);
+    cart.forEach((l, key) => {
+      const i = items.get(l.id);
       const line = el('div', 'line');
-      line.append(el('div', 'n', name(i)), control(id), el('div', 't', money(i.price * q)));
+      const n = el('div', 'n', name(i));
+      const extras = l.opts.map((oid) => optionOf(i, oid)).filter(Boolean).map(name).join(ar ? '، ' : ', ');
+      if (extras) n.append(el('div', 'alt', extras));
+      line.append(n, stepper(l.qty, (next) => set(key, { id: l.id, qty: next, opts: l.opts })), el('div', 't', money(unitOf(l) * l.qty)));
       lines.append(line);
-    }
+    });
     if (!count) $('sheet').classList.remove('open');
   }
   $('open').onclick = () => $('sheet').classList.add('open');
@@ -276,7 +401,7 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
       const res = await fetch(location.pathname.replace(/\\/$/, '') + '/order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: [...cart].map(([id, qty]) => ({ id, qty })) }),
+        body: JSON.stringify({ items: Array.from(cart.values()).map((l) => ({ id: l.id, qty: l.qty, opts: l.opts })) }),
       });
       if (res.status === 403) throw new Error(T.expired);
       const body = await res.json().catch(() => ({}));
