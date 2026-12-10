@@ -146,6 +146,9 @@ const dictionary = {
     cartUnavailable: 'Sorry, the items in your cart are no longer available. Type "menu" to see what we have today.',
     someUnavailable: 'Some items in your cart are no longer available and were left out.',
     browseIntro: 'Choose a category:',
+    chatMenuTitle: '📋 *Our menu*',
+    chatMenuHow: ([first, second]) =>
+      `To order, type or send a voice note, for example: "2 ${first}${second ? ` and 1 ${second}` : ''}".\nOr tap *Categories* and pick what you want.`,
     categoriesButton: 'Categories',
     itemsIntro: (category) => `${category} — tap an item to order it:`,
     itemsButton: 'Items',
@@ -306,6 +309,9 @@ const dictionary = {
     cartUnavailable: 'نعتذر، الأصناف اللي في سلتك ما عادت متوفرة. اكتب "منيو" عشان تشوف المتوفر اليوم.',
     someUnavailable: 'بعض الأصناف في سلتك ما عادت متوفرة وتم استبعادها.',
     browseIntro: 'اختر القسم:',
+    chatMenuTitle: '📋 *المنيو*',
+    chatMenuHow: ([first, second]) =>
+      `عشان تطلب، اكتب أو ارسل رسالة صوتية، مثلاً: «2 ${first}${second ? ` و1 ${second}` : ''}».\nأو اضغط *الأقسام* واختر اللي تبيه.`,
     categoriesButton: 'الأقسام',
     itemsIntro: (category) => `${category} — اضغط على الصنف اللي تبيه:`,
     itemsButton: 'الأصناف',
