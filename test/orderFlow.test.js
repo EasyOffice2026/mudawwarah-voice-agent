@@ -123,7 +123,7 @@ test('a form sent with no quantities gets a clear hint and no model call', async
   assert.equal(prompts.length, 0);
 });
 
-test('if WhatsApp rejects the form, the customer gets the category list instead', async () => {
+test('if WhatsApp rejects the form, the customer gets the menu in the chat instead', async () => {
   calls = mockFetch({
     'GET /categories': () => ({ json: menu }),
     'POST /12345/messages': (_url, init) =>
@@ -131,5 +131,7 @@ test('if WhatsApp rejects the form, the customer gets the category list instead'
   });
   sessions.get(PHONE).greeted = true;
   await handleInbound({ phone: PHONE, text: 'menu' });
-  assert.equal(sentMessages(calls).at(-1).body.interactive.type, 'list');
+  const [whole, last] = sentMessages(calls).slice(-2);
+  assert.match(whole.text, /\*Mains\*\n• Chicken Shawarma — 1\.500 KWD/);
+  assert.equal(last.body.interactive.type, 'list');
 });

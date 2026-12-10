@@ -394,20 +394,55 @@ const categoriesMenu = async (lang) => {
   return { text: copy.browseIntro, list: { button: copy.categoriesButton, sections: [{ title: copy.menuTitle, rows }] } };
 };
 
+// WhatsApp takes 4096 characters in one text; the menu is cut between categories well below that.
+const MENU_TEXT_LIMIT = 3500;
+
 /**
- * "Menu": with a WhatsApp catalogue, product messages with photos and a cart
- * (split by category when there are more than 30 items); without one, the
- * category list.
+ * The whole menu inside the chat: every category with its items and prices as
+ * text, then the category list for tapping an item. It needs nothing from Meta
+ * (no catalogue, no published form) and never leaves WhatsApp, so it is what
+ * "menu" sends when the richer menus are off or refused.
+ */
+const chatMenu = async (lang) => {
+  const copy = t(lang);
+  const categories = orderableCategories(await mdawra.getMenu());
+  const tapList = await categoriesMenu(lang);
+  if (!categories.length) return tapList;
+  const pages = [];
+  let current = copy.chatMenuTitle;
+  const add = (piece, gap) => {
+    if (current.length + gap.length + piece.length > MENU_TEXT_LIMIT) {
+      pages.push(current);
+      current = piece;
+    } else {
+      current += gap + piece;
+    }
+  };
+  for (const category of categories) {
+    const lines = [`*${localName(category, lang)}*`, ...category.items.map((item) => `• ${localName(item, lang)} — ${money(item.price)}`)];
+    const block = lines.join('\n');
+    // A category too long for one message is cut between its items.
+    if (block.length <= MENU_TEXT_LIMIT) add(block, '\n\n');
+    else lines.forEach((line, index) => add(line, index ? '\n' : '\n\n'));
+  }
+  pages.push(current);
+  const examples = categories.flatMap((category) => category.items).slice(0, 2).map((item) => localName(item, lang));
+  return { menuText: pages, text: copy.chatMenuHow(examples), list: tapList.list };
+};
+
+/**
+ * "Menu": the best menu this number can send. Meta's catalogue (photos and a
+ * cart inside WhatsApp), then our menu page (a link, so it opens the browser),
+ * then the order form, then the whole menu as chat text with the category list.
  */
 const catalogueMenu = async (lang, phone) => {
-  // Best available multi-item menu: Meta's catalogue, then our own menu page, then the Flow form, then the lists.
   if (!isCatalogEnabled()) {
     if (isMenuPageEnabled() && phone) return menuPageMenu(lang, phone);
-    return isOrderFlowEnabled() ? orderFormMenu(lang) : categoriesMenu(lang);
+    return isOrderFlowEnabled() ? orderFormMenu(lang) : chatMenu(lang);
   }
   const copy = t(lang);
   const groups = productListGroups(await mdawra.getMenu(), lang);
-  if (!groups.length) return categoriesMenu(lang);
+  if (!groups.length) return chatMenu(lang);
   return {
     productLists: groups.map((sections, index) => ({
       catalogId: config.whatsapp.catalogId,
@@ -667,6 +702,7 @@ export const runAgent = async (session, text) => {
   let productLists = null;
   let flow = null;
   let cta = null;
+  let menuText = null;
   let locations = null;
   /** Adds a reply that may carry buttons, a list, catalogue messages or the order form alongside its text. */
   const attach = (extra) => {
@@ -678,6 +714,7 @@ export const runAgent = async (session, text) => {
     productLists = extra.productLists || productLists;
     flow = extra.flow || flow;
     cta = extra.cta || cta;
+    menuText = extra.menuText || menuText;
   };
   if (droppedNote) parts.push(droppedNote);
   if (missingOptions.length) parts.push(missingOptionsNote(session.lang, missingOptions));
@@ -686,9 +723,12 @@ export const runAgent = async (session, text) => {
     case 'show_menu':
       list = mainMenu(session.lang).list;
       break;
-    case 'browse_menu':
-      attach({ ...(await catalogueMenu(session.lang, session.phone)), text: '' });
+    case 'browse_menu': {
+      // The model's own line introduces the menu; only the chat menu keeps its text, which says how to order from it.
+      const menu = await catalogueMenu(session.lang, session.phone);
+      attach({ ...menu, text: menu.menuText ? menu.text : '' });
       break;
+    }
     case 'payment_link':
       attach(await paymentLinkReply(session));
       break;
@@ -755,7 +795,7 @@ export const runAgent = async (session, text) => {
   // system said about a promo code or a sold-out item is kept with the model's own line, so it is not said twice.
   sessions.remember(session, 'assistant', parts[0] === result.reply ? [result.reply, droppedNote, promoNote].filter(Boolean).join('\n\n') : reply);
   sessions.save(session);
-  return { text: reply, buttons, list, productLists, flow, cta, locations, photos: photosFor(result.photos, catalogue, session.lang) };
+  return { text: reply, buttons, list, productLists, flow, cta, menuText, locations, photos: photosFor(result.photos, catalogue, session.lang) };
 };
 
 /** Confirm / Change buttons under the order review; confirming places the order without asking the model. */
@@ -1076,7 +1116,7 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
 
 /** Sends a reply: photos first, then the text (with a list or buttons when given), then an optional voice note. */
 const finish = async (session, reply, voice) => {
-  const { text: rawText, buttons, list, photos, productLists, flow, cta, locations } = typeof reply === 'string' ? { text: reply } : reply;
+  const { text: rawText, buttons, list, photos, productLists, flow, cta, menuText, locations } = typeof reply === 'string' ? { text: reply } : reply;
   const text = rawText || (list ? t(session.lang).menuPrompt : '');
   sessions.save(session);
   // One line per reply (kind and menu options, never the text) so what a customer was shown can be checked.
@@ -1087,7 +1127,7 @@ const finish = async (session, reply, voice) => {
       : flow
       ? 'order form'
       : list
-      ? `list [${list.sections.flatMap((s) => s.rows.map((r) => r.title)).join(' | ')}]`
+      ? `${menuText?.length ? `menu text x${menuText.length} + ` : ''}list [${list.sections.flatMap((s) => s.rows.map((r) => r.title)).join(' | ')}]`
       : buttons?.length
         ? `buttons [${buttons.map((b) => b.title).join(' | ')}]`
         : 'text';
@@ -1117,11 +1157,9 @@ ${cta.url}`);
       await wa.sendFlow(session.phone, flow);
       return text || flow.body;
     } catch (error) {
-      // e.g. the form was deprecated or not published: fall back to the category list.
-      console.error('[flow] order form failed, sending the category list instead', error.message);
-      const fallback = await categoriesMenu(session.lang);
-      await wa.sendList(session.phone, fallback.text, fallback.list.button, fallback.list.sections);
-      return fallback.text;
+      // e.g. the form was deprecated, not published or refused by Meta: the menu goes into the chat instead.
+      console.error('[flow] order form failed, sending the menu in the chat instead', error.message);
+      return finish(session, await chatMenu(session.lang), false);
     }
   }
   if (productLists?.length) {
@@ -1130,14 +1168,14 @@ ${cta.url}`);
       for (const productList of productLists) await wa.sendProductList(session.phone, productList);
       return text || t(session.lang).catalogBody;
     } catch (error) {
-      // e.g. the catalogue is not (or no longer) linked to this number: fall back to the category list.
-      console.error('[flow] catalogue message failed, sending the category list instead', error.message);
-      const fallback = await categoriesMenu(session.lang);
-      await wa.sendList(session.phone, fallback.text, fallback.list.button, fallback.list.sections);
-      return fallback.text;
+      // e.g. the catalogue is not (or no longer) linked to this number: the menu goes into the chat instead.
+      console.error('[flow] catalogue message failed, sending the menu in the chat instead', error.message);
+      return finish(session, await chatMenu(session.lang), false);
     }
   }
   if (list) {
+    // The menu as text comes first, so the list with its button ends up right under it.
+    for (const part of menuText || []) await wa.sendText(session.phone, part);
     if (text.length <= 1024) {
       await wa.sendList(session.phone, text, list.button, list.sections);
     } else {

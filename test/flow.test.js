@@ -364,11 +364,15 @@ test('a first greeting gets the welcome and the main menu list, without calling 
   assert.equal(prompts.length, 1);
 });
 
-test('the catalogue: categories list → items with prices → tapping an item asks the agent for it with its photo', async () => {
+test('the catalogue: the whole menu as text, then categories list → items with prices → tapping an item asks the agent for it with its photo', async () => {
   sessions.get(PHONE).greeted = true;
   await handleInbound({ phone: PHONE, replyId: 'menu:browse', text: 'Browse the menu' });
-  const categories = sentMessages(calls).at(-1);
+  const [whole, categories] = sentMessages(calls).slice(-2);
+  // Every item a customer can order, with its price, inside the chat; the unavailable one is left out.
+  assert.equal(whole.text, '📋 *Our menu*\n\n*Mains*\n• Chicken Shawarma — 1.500 KWD\n\n*Drinks*\n• Cola — 0.500 KWD');
+  assert.equal(categories.text, 'To order, type or send a voice note, for example: "2 Chicken Shawarma and 1 Cola".\nOr tap *Categories* and pick what you want.');
   assert.deepEqual(listOf(categories).map((r) => [r.id, r.title]), [['cat:cat-1:0', 'Mains'], ['cat:cat-2:0', 'Drinks']]);
+  assert.equal(calls.some((c) => c.url.includes('openai')), false, 'no model call for showing the menu');
 
   await handleInbound({ phone: PHONE, replyId: 'cat:cat-1:0', text: 'Mains' });
   const items = sentMessages(calls).at(-1);
@@ -381,6 +385,49 @@ test('the catalogue: categories list → items with prices → tapping an item a
   const out = sentMessages(calls).slice(-2);
   assert.deepEqual(out.map((m) => m.type), ['image', 'text']);
   assert.equal(out[0].body.image.caption, 'Chicken Shawarma — 1.500 KWD');
+});
+
+test('the menu in the chat is in the customer\'s language', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'ar' });
+  await handleInbound({ phone: PHONE, text: 'منيو' });
+  const [whole, categories] = sentMessages(calls).slice(-2);
+  assert.equal(whole.text, '📋 *المنيو*\n\n*الأطباق الرئيسية*\n• شاورما دجاج — 1.500 KWD\n\n*Drinks*\n• كولا — 0.500 KWD');
+  assert.match(categories.text, /«2 شاورما دجاج و1 كولا»/);
+  assert.equal(categories.body.interactive.action.button, 'الأقسام');
+});
+
+test('a menu too long for one WhatsApp message is cut between items, and nothing is lost', async () => {
+  const big = Array.from({ length: 6 }, (_, c) => ({
+    id: `c${c}`,
+    nameEn: `Category ${c + 1}`,
+    items: Array.from({ length: 40 }, (_, i) => ({ id: `c${c}i${i}`, nameEn: `A dish with quite a long name, number ${c + 1}-${i + 1}`, price: '1.250', options: [] })),
+  }));
+  calls = mockFetch({ 'GET /categories': () => ({ json: big }), 'POST /12345/messages': () => ({ json: {} }) });
+  mdawra.clearCache('menu');
+  try {
+    sessions.get(PHONE).greeted = true;
+    await handleInbound({ phone: PHONE, text: 'menu' });
+    const sent = sentMessages(calls);
+    const texts = sent.filter((m) => m.type === 'text');
+    assert.ok(texts.length > 1, 'more than one message');
+    assert.ok(texts.every((m) => m.text.length <= 4096), 'each within WhatsApp\'s limit');
+    const all = texts.map((m) => m.text).join('\n');
+    assert.equal((all.match(/^• /gm) || []).length, 240, 'every item is listed once');
+    assert.equal((all.match(/^\*Category \d\*$/gm) || []).length, 6, 'every category heading is there');
+    assert.equal(sent.at(-1).body.interactive.type, 'list', 'the list with its button comes last');
+  } finally {
+    mdawra.clearCache('menu');
+  }
+});
+
+test('asked in their own words, the agent\'s line comes with the whole menu and how to order from it', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  modelTurns.push(turn('en', 'Here is everything we have.', { action: 'browse_menu' }));
+  await handleInbound({ phone: PHONE, text: 'what do you guys sell?' });
+  const [whole, categories] = sentMessages(calls).slice(-2);
+  assert.match(whole.text, /^📋 \*Our menu\*\n\n\*Mains\*\n• Chicken Shawarma — 1\.500 KWD/);
+  assert.match(categories.text, /^Here is everything we have\.\n\nTo order, type or send a voice note/);
+  assert.equal(categories.body.interactive.type, 'list');
 });
 
 test('long categories are paged with a "More items" row', async () => {

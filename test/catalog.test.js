@@ -166,7 +166,7 @@ function describe_withCatalogue() {
     assert.match(sentTexts(calls).at(-1).text, /Order MD-1001 is confirmed\.\n2 × Chicken Shawarma\n4 × Cola/);
   });
 
-  test('if WhatsApp rejects the catalogue message, the customer gets the category list instead', async () => {
+  test('if WhatsApp rejects the catalogue message, the customer gets the menu in the chat instead', async () => {
     let productListCalls = 0;
     calls = mockFetch({
       'GET /categories': () => ({ json: menu }),
@@ -181,7 +181,8 @@ function describe_withCatalogue() {
     sessions.get(PHONE).greeted = true;
     await handleInbound({ phone: PHONE, text: 'menu' });
     assert.equal(productListCalls, 1);
-    const last = sentMessages(calls).at(-1);
+    const [whole, last] = sentMessages(calls).slice(-2);
+    assert.match(whole.text, /\*Mains\*\n• Chicken Shawarma — 1\.500 KWD\n\n\*Drinks\*\n• Cola — 0\.500 KWD/);
     assert.equal(last.body.interactive.type, 'list');
     assert.deepEqual(last.body.interactive.action.sections[0].rows.map((r) => r.id), ['cat:cat-1:0', 'cat:cat-2:0']);
   });
