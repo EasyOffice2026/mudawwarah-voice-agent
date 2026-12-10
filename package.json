@@ -13,7 +13,8 @@
     "test": "node --test test/*.test.js",
     "lint": "node scripts/check-syntax.mjs",
     "catalog:sync": "node scripts/sync-catalog.mjs",
-    "flow:sync": "node scripts/sync-order-flow.mjs"
+    "flow:sync": "node scripts/sync-order-flow.mjs",
+    "number": "node scripts/whatsapp-number.mjs"
   },
   "dependencies": {
     "dotenv": "^17.4.2",

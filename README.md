@@ -73,6 +73,20 @@ On a paid plan: set `plan: starter`, add a disk at `/var/data` and `DATA_DIR=/va
 
 Moving to the restaurant's own number later changes only `WHATSAPP_PHONE_NUMBER_ID` (and the token, if it is issued for another app): update them in Render and redeploy.
 
+### The restaurant's own number
+
+`npm run number` puts the number on the WhatsApp account from this folder, with the token already in `.env`:
+
+| Step | Command | What happens |
+|---|---|---|
+| 1 | `npm run number -- status` | Lists the numbers on the account and where each one stands. |
+| 2 | `npm run number -- add 96522008080 "Modawrah"` | Adds the number with the name customers see. No call or text yet. |
+| 3 | `npm run number -- call 96522008080 --ready` | **Rings the phone at once**; a recorded voice reads six digits (`--arabic` for Arabic, `--sms` for a mobile). Without `--ready` it only explains, so the people at the phone can be told first. |
+| 4 | `npm run number -- verify 96522008080 <six digits>` | Confirms the code. |
+| 5 | `npm run number -- register 96522008080 <PIN>` | Switches the number on. The six-digit PIN is yours to choose; Meta asks for it if the number is ever moved. Prints the `WHATSAPP_PHONE_NUMBER_ID` to set in Render. |
+
+Before the call: the number must not be in use in the WhatsApp or WhatsApp Business app (delete that account first), and a person must answer the line: no menu, queue or forwarding, and calls from abroad allowed. A business that Meta has not verified may hold two numbers in all; "Phone numbers count exceeded limit per business" means one has to be deleted in WhatsApp Manager first.
+
 ## Layout
 
 ```
