@@ -80,13 +80,16 @@ export const catalogProducts = (categories) => {
         link: `${siteUrl()}/r/${config.mdawra.tenant}`,
         image_link: item.image?.url || undefined,
         brand: 'Mudawwarah',
+        // WhatsApp shows catalogue items through product groups. Without one in
+        // the feed Meta made a group for only some items, and WhatsApp hid the rest.
+        item_group_id: item.id,
       });
     }
   }
   return [...products.values()].filter((p) => p.image_link);
 };
 
-const FEED_COLUMNS = ['id', 'title', 'description', 'availability', 'condition', 'price', 'link', 'image_link', 'brand'];
+const FEED_COLUMNS = ['id', 'title', 'description', 'availability', 'condition', 'price', 'link', 'image_link', 'brand', 'item_group_id'];
 const csvCell = (value) => {
   const text = String(value ?? '');
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;

@@ -59,6 +59,7 @@ test('catalogue products carry photo, KWD price, availability and the menu item 
     link: 'https://www.madawarah.com/r/mdawra',
     image_link: 'https://cdn.test/x.png',
     brand: 'Mudawwarah',
+    item_group_id: 'x',
   });
   assert.equal(products[1].availability, 'out of stock');
   assert.equal(products.length, 2, 'items without a photo are not uploaded');
