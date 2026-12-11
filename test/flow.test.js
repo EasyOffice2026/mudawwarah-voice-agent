@@ -354,7 +354,7 @@ test('a first greeting gets the welcome and the main menu list, without calling 
   // A greeting later in the conversation gets the welcome and menu again, in the language it was said in.
   await handleInbound({ phone: PHONE, text: 'Hello' });
   const again = sentMessages(calls).filter((m) => m.to === PHONE).at(-1);
-  assert.match(again.text, /Welcome to Mudawwarah/);
+  assert.match(again.text, /Welcome to Modawrah/);
   assert.equal(again.body.interactive.type, 'list');
   assert.equal(prompts.length, 0);
 
@@ -581,15 +581,26 @@ test('"Pickup branches" lists every branch with open/closed, hours and prep time
   ]);
 });
 
-test('asked for a branch location without a pin yet: its address and a Google Maps link, and the order is untouched', async () => {
+test('asked for a branch location without a pin yet: its address and the restaurant\'s own Google Maps link, and the order is untouched', async () => {
   branches = [JAHRA, ARDIYA];
   Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
   modelTurns.push(turn('en', 'Here is the Jahra branch', { action: 'branch_location', locationBranch: 1 }));
   await handleInbound({ phone: PHONE, text: 'Where is your Jahra branch?' });
   const reply = sentTexts(calls).at(-1).text;
-  assert.match(reply, /Al Jahra: Block 3, Street 10\nhttps:\/\/www\.google\.com\/maps\/search\/\?api=1&query=Block%203%2C%20Al%20Jahra%2C%20Kuwait/);
+  assert.match(reply, /Al Jahra: Block 3, Street 10\nhttps:\/\/maps\.app\.goo\.gl\/eadptw3iVv1mGLN46$/);
   assert.equal(sessions.get(PHONE).orderType, null, 'asking where a branch is does not make the order pickup');
   assert.equal(sentMessages(calls).filter((m) => m.type === 'location').length, 0);
+});
+
+test('a branch we have no link for gets a Google Maps search for its address', async () => {
+  branches = [{ ...JAHRA, id: 'b-sabah', nameEn: 'Sabah Al Ahmed', addressEn: 'Cooperative Society – B2' }];
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  modelTurns.push(turn('en', 'Here it is', { action: 'branch_location', locationBranch: 1 }));
+  await handleInbound({ phone: PHONE, text: 'Where is the Sabah Al Ahmed branch?' });
+  assert.match(
+    sentTexts(calls).at(-1).text,
+    /Sabah Al Ahmed: Cooperative Society – B2\nhttps:\/\/www\.google\.com\/maps\/search\/\?api=1&query=Cooperative%20Society%2C%20Sabah%20Al%20Ahmed%2C%20Kuwait/,
+  );
 });
 
 test('a branch with a pin is sent as a WhatsApp location message', async () => {

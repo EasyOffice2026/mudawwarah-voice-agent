@@ -92,6 +92,21 @@ export const sendProductList = (to, { catalogId, header, body, sections }) =>
     },
   });
 
+/**
+ * The whole catalogue behind one "View catalog" button: every item with its photo and WhatsApp's cart in one
+ * place, however long the menu is (a product-list message stops at 30 items).
+ */
+export const sendCatalog = (to, { body, thumbnailId }) =>
+  send({
+    to,
+    type: 'interactive',
+    interactive: {
+      type: 'catalog_message',
+      body: { text: truncate(body, 1024) },
+      action: { name: 'catalog_message', ...(thumbnailId ? { parameters: { thumbnail_product_retailer_id: thumbnailId } } : {}) },
+    },
+  });
+
 /** A WhatsApp Flow message: a button that opens the form inside WhatsApp at its first screen. */
 export const sendFlow = (to, { flowId, header, body, cta, screen, token, mode = 'published' }) =>
   send({

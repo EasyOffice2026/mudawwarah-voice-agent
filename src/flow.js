@@ -10,7 +10,7 @@ import { isCatalogEnabled, productListGroups, cartFromOrder } from './catalog.js
 import { getBranches, getZones, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName } from './branches.js';
 import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js';
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
-import { branchPin, mapsSearchUrl } from './branchLocations.js';
+import { branchPin, branchMapUrl } from './branchLocations.js';
 import { quote, findPromotion } from './pricing.js';
 import {
   RESPONSE_SCHEMA,
@@ -29,7 +29,7 @@ import {
   optionGroups,
 } from './agent.js';
 
-const RESTAURANT_NAME = 'Mudawwarah';
+const RESTAURANT_NAME = 'Modawrah';
 
 const detectLang = (text, fallback) => (/[\u0600-\u06FF]/.test(text || '') ? 'ar' : /[a-z]/i.test(text || '') ? 'en' : fallback || 'en');
 
@@ -443,14 +443,16 @@ const catalogueMenu = async (lang, phone) => {
   const copy = t(lang);
   const groups = productListGroups(await mdawra.getMenu(), lang);
   if (!groups.length) return chatMenu(lang);
-  return {
-    productLists: groups.map((sections, index) => ({
-      catalogId: config.whatsapp.catalogId,
-      header: groups.length > 1 ? `${copy.catalogHeader} (${index + 1}/${groups.length})` : copy.catalogHeader,
-      body: copy.catalogBody,
-      sections,
-    })),
-  };
+  const productLists = groups.map((sections, index) => ({
+    catalogId: config.whatsapp.catalogId,
+    header: groups.length > 1 ? `${copy.catalogHeader} (${index + 1}/${groups.length})` : copy.catalogHeader,
+    body: copy.catalogBody,
+    sections,
+  }));
+  // One menu, never "1/2" and "2/2": a menu too long for one product message (30 items) goes behind a single
+  // "View catalog" button. The product messages stay as the fallback if Meta refuses that button.
+  if (groups.length > 1) return { catalogMessage: { body: copy.catalogWhole, thumbnailId: groups[0][0].productIds[0] }, productLists };
+  return { productLists };
 };
 
 /** The web menu page: an "Open menu" button with a link signed for this customer. */
@@ -700,6 +702,7 @@ export const runAgent = async (session, text) => {
   let buttons = null;
   let list = null;
   let productLists = null;
+  let catalogMessage = null;
   let flow = null;
   let cta = null;
   let menuText = null;
@@ -712,6 +715,7 @@ export const runAgent = async (session, text) => {
     buttons = extra.buttons || buttons;
     list = extra.list || list;
     productLists = extra.productLists || productLists;
+    catalogMessage = extra.catalogMessage || catalogMessage;
     flow = extra.flow || flow;
     cta = extra.cta || cta;
     menuText = extra.menuText || menuText;
@@ -742,7 +746,7 @@ export const runAgent = async (session, text) => {
       parts[0] = ar ? 'حاضر، هذا موقع الفرع:' : 'Sure, here is the location:';
       locations = shown.filter(branchPin).map((b) => ({ ...branchPin(b), name: branchName(b, session.lang), address: address(b) }));
       // A branch without a pin yet: its address with a Google Maps link, never a promise of a pin.
-      const unpinned = shown.filter((b) => !branchPin(b)).map((b) => `${branchName(b, session.lang)}: ${address(b)}\n${mapsSearchUrl(b)}`);
+      const unpinned = shown.filter((b) => !branchPin(b)).map((b) => `${branchName(b, session.lang)}: ${address(b)}\n${branchMapUrl(b)}`);
       if (unpinned.length) parts.push(unpinned.join('\n\n'));
       break;
     }
@@ -795,7 +799,7 @@ export const runAgent = async (session, text) => {
   // system said about a promo code or a sold-out item is kept with the model's own line, so it is not said twice.
   sessions.remember(session, 'assistant', parts[0] === result.reply ? [result.reply, droppedNote, promoNote].filter(Boolean).join('\n\n') : reply);
   sessions.save(session);
-  return { text: reply, buttons, list, productLists, flow, cta, menuText, locations, photos: photosFor(result.photos, catalogue, session.lang) };
+  return { text: reply, buttons, list, productLists, catalogMessage, flow, cta, menuText, locations, photos: photosFor(result.photos, catalogue, session.lang) };
 };
 
 /** Confirm / Change buttons under the order review; confirming places the order without asking the model. */
@@ -1116,11 +1120,13 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
 
 /** Sends a reply: photos first, then the text (with a list or buttons when given), then an optional voice note. */
 const finish = async (session, reply, voice) => {
-  const { text: rawText, buttons, list, photos, productLists, flow, cta, menuText, locations } = typeof reply === 'string' ? { text: reply } : reply;
+  const { text: rawText, buttons, list, photos, productLists, catalogMessage, flow, cta, menuText, locations } = typeof reply === 'string' ? { text: reply } : reply;
   const text = rawText || (list ? t(session.lang).menuPrompt : '');
   sessions.save(session);
   // One line per reply (kind and menu options, never the text) so what a customer was shown can be checked.
-  const kind = productLists?.length
+  const kind = catalogMessage
+    ? 'catalogue button'
+    : productLists?.length
     ? `catalogue x${productLists.length}`
     : cta
       ? 'menu page link'
@@ -1162,8 +1168,19 @@ ${cta.url}`);
       return finish(session, await chatMenu(session.lang), false);
     }
   }
-  if (productLists?.length) {
+  let textSent = false;
+  if (catalogMessage) {
     if (text) await wa.sendText(session.phone, text);
+    textSent = true;
+    try {
+      await wa.sendCatalog(session.phone, catalogMessage);
+      return text || catalogMessage.body;
+    } catch (error) {
+      console.error('[flow] catalogue button failed, sending the menu as product messages instead', error.message);
+    }
+  }
+  if (productLists?.length) {
+    if (text && !textSent) await wa.sendText(session.phone, text);
     try {
       for (const productList of productLists) await wa.sendProductList(session.phone, productList);
       return text || t(session.lang).catalogBody;

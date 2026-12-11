@@ -141,7 +141,7 @@ app.get('/m/:token', async (req, res) => {
     const session = sessions.get(phone);
     res.set('Cache-Control', 'no-store');
     return res.type('html').send(
-      renderMenuPage({ categories, cart: session.cart, lang: session.lang, token: req.params.token, minimumOrder: settings.minimumOrder, restaurantName: settings.restaurantNameEn || settings.restaurantName || 'Mudawwarah' }),
+      renderMenuPage({ categories, cart: session.cart, lang: session.lang, token: req.params.token, minimumOrder: settings.minimumOrder, restaurantName: settings.restaurantNameEn || settings.restaurantName || 'Modawrah' }),
     );
   } catch (error) {
     console.error('[menu-page] could not render', error.message);

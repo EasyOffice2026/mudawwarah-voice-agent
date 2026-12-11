@@ -4,10 +4,19 @@
  * Google Maps link (the numbers after "@" or in "?q=").
  *
  * A branch with a pin is sent as a WhatsApp location message (opens in Google / Apple Maps); one without gets its
- * address and a Google Maps search link, so a customer asking "where is the branch?" always gets something to tap.
+ * address and a Google Maps link, so a customer asking "where is the branch?" always gets something to tap: the
+ * restaurant's own link to the place when we have it, a Google Maps search otherwise.
  */
 export const BRANCH_PINS = {
   // 'al ardiya': { lat: 29.0, lng: 47.0 },
+};
+
+/** The restaurant's own Google Maps links (received 2026-12-12), keyed like the pins. */
+export const BRANCH_MAP_LINKS = {
+  'al aqeelah': 'https://maps.app.goo.gl/d1YHzTKYp77SmJ3q8',
+  'al ardiya': 'https://maps.app.goo.gl/aEdBtXKmx4DEbPmm9',
+  'al jahra': 'https://maps.app.goo.gl/eadptw3iVv1mGLN46',
+  // Sabah Al Ahmed: the link we were given opens the Al Aqeelah branch, so it waits for the right one.
 };
 
 const key = (branch) => String(branch?.nameEn || '').trim().toLowerCase();
@@ -23,3 +32,6 @@ export const mapsSearchUrl = (branch) => {
   const query = [place, branch?.nameEn, 'Kuwait'].filter(Boolean).join(', ');
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
 };
+
+/** The link sent for a branch without a pin. */
+export const branchMapUrl = (branch) => BRANCH_MAP_LINKS[key(branch)] || mapsSearchUrl(branch);
