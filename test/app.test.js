@@ -64,8 +64,8 @@ test('the catalogue feed lists every menu item with photo and KWD price, CSV-esc
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /text\/csv/);
   const lines = (await res.text()).replace(/^﻿/, '').trim().split('\n');
-  assert.equal(lines[0], 'id,title,description,availability,condition,price,link,image_link,brand');
-  assert.equal(lines[1], 'item-shawarma,Chicken Shawarma,شاورما دجاج,in stock,new,1.500 KWD,https://www.madawarah.com/r/mdawra,https://cdn.test/shawarma.png,Mudawwarah');
+  assert.equal(lines[0], 'id,title,description,availability,condition,price,link,image_link,brand,item_group_id');
+  assert.equal(lines[1], 'item-shawarma,Chicken Shawarma,شاورما دجاج,in stock,new,1.500 KWD,https://www.madawarah.com/r/mdawra,https://cdn.test/shawarma.png,Mudawwarah,item-shawarma');
   assert.equal(lines.length, 2, 'items without a photo are left out');
 });
 
