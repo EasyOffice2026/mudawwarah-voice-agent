@@ -16,6 +16,8 @@ export const config = {
   },
   // Promo codes from the website's offers: applied when a customer gives one. false turns them off on WhatsApp.
   promoCodes: process.env.PROMO_CODES !== 'false',
+  // Corrections to where the pickup branches are: "Branch name=lat,lng" or "Branch name=https://…", "|" between them.
+  branchLocations: process.env.BRANCH_LOCATIONS || '',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
   mdawra: {
     apiUrl: (process.env.MDAWRA_API_URL || 'http://localhost:4000/api').replace(/\/$/, ''),

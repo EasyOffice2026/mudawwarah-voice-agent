@@ -47,6 +47,7 @@ npm test
 | `PAYMENT_PROVIDER` | `website`: the restaurant's website takes the payment on its own page (Tap); no gateway key is kept here. Or `myfatoorah` (needs `MYFATOORAH_API_KEY`, `MYFATOORAH_BASE_URL` — use `https://api.myfatoorah.com` in production), `mock` for demos, or `none`. |
 | `PUBLIC_URL` | Public base URL of this service; payment callbacks return to `PUBLIC_URL/payments/callback`. |
 | `KITCHEN_WHATSAPP_NUMBER` | Optional WhatsApp number that receives new orders, payment confirmations, complaints, "talk to our team" requests and feedback. `/health` shows `team: false` without it. Meta delivers these notices only while that number has written to the bot in the last 24 hours (send it any message once a day), until an approved message template is used. |
+| `BRANCH_LOCATIONS` | Corrects where a pickup branch is without a code change: `Branch name=location`, several separated by `\|`. The name is the branch's English name on the website. `lat,lng`, or the long address of the branch's Google Maps page (its `!3d…!4d…` position is used), is sent as a WhatsApp map pin under the branch's own name; any other https link is sent as a link. Without an entry the built-in link for the branch is used, or a Google Maps search for its address. |
 | `PROMO_CODES` | `false` stops promo codes being taken on WhatsApp (default: on, using the website's running codes). |
 | `ORDER_POLL_SECONDS` | How often order status is checked (default 30). |
 | `DATA_DIR` | Directory for `sessions.json`, `orders.json`, `feedback.json` so a restart loses nothing. |
