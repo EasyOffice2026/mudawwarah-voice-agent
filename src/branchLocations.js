@@ -8,7 +8,9 @@
  * restaurant's own link to the place when we have it, a Google Maps search otherwise.
  */
 export const BRANCH_PINS = {
-  // 'al ardiya': { lat: 29.0, lng: 47.0 },
+  // From the restaurant's link (maps.app.goo.gl/jAuHnMwqUrwntckB9, !3d/!4d). That Google page is the co-op B2 and is
+  // labelled "Permanently closed", so this branch gets a pin instead of the link.
+  'sabah al ahmed': { lat: 28.7951374, lng: 48.0570789 },
 };
 
 /** The restaurant's own Google Maps links (received 2026-12-12 and 13), keyed like the pins. */
