@@ -1442,3 +1442,148 @@ test('a busy moment at OpenAI is tried once more before the customer hears "assi
     console.error = realError;
   }
 });
+
+// The customer asked the price of a cola and ordered something else: the model put the cola in the cart as well.
+test('an item the customer did not ask for is not added: the model is asked again and its second answer is used', async () => {
+  const realWarn = console.warn;
+  console.warn = () => {};
+  try {
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+    modelTurns.push(
+      turn('en', 'A cola is 0.500 dinars. Would you like one?'),
+      turn('en', 'Sure, we deliver there.'),
+      turn('en', 'Added 2 Chicken Shawarma and a Cola.', { add: [{ item: 1, quantity: 2, options: ['1a'] }, { item: 2, quantity: 1, options: [] }] }),
+      turn('en', 'I added 2 Chicken Shawarma with garlic. Anything else?', { add: [{ item: 1, quantity: 2, options: ['1a'] }] }),
+    );
+    await handleInbound({ phone: PHONE, text: 'how much is the cola' });
+    await handleInbound({ phone: PHONE, text: 'do you deliver to my street' });
+    await handleInbound({ phone: PHONE, text: '2 chicken shawarma with garlic' });
+    assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
+    assert.equal(prompts.length, 4, 'the model was asked a second time for that message');
+    assert.equal(prompts[3].messages.at(-1).role, 'system');
+    assert.match(prompts[3].messages.at(-1).content, /did not ask for "Cola"/);
+    assert.equal(sentTexts(calls).at(-1).text, 'I added 2 Chicken Shawarma with garlic. Anything else?');
+  } finally {
+    console.warn = realWarn;
+  }
+});
+
+test('when the model insists, the unasked item stays out, the customer is told, and a yes then adds it', async () => {
+  const realWarn = console.warn;
+  console.warn = () => {};
+  try {
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+    const both = { add: [{ item: 1, quantity: 2, options: ['1a'] }, { item: 2, quantity: 1, options: [] }] };
+    modelTurns.push(turn('en', 'Added 2 shawarma and a drink.', both), turn('en', 'Added 2 shawarma and a drink.', both), turn('en', 'Added a Cola.', { add: [{ item: 2, quantity: 1, options: [] }] }));
+    await handleInbound({ phone: PHONE, text: '2 chicken shawarma with garlic' });
+    assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
+    assert.equal(sentTexts(calls).at(-1).text, 'Added 2 shawarma and a drink.\n\nI did not add Cola to your cart, because I am not sure you asked for it. Reply "yes" if you want it.');
+
+    // "yes" answers what was just said, so the cola goes in without a second question to the model.
+    await handleInbound({ phone: PHONE, text: 'yes' });
+    assert.deepEqual(sessions.get(PHONE).cart.map((l) => l.menuItemId), ['item-shawarma', 'item-cola']);
+    assert.equal(prompts.length, 3);
+  } finally {
+    console.warn = realWarn;
+  }
+});
+
+test('items the customer did ask for are added at once: misspelt, in Arabic, or after choosing a required option', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  modelTurns.push(
+    turn('en', 'Which sauce: garlic or tahini?'),
+    turn('en', 'Added.', { add: [{ item: 1, quantity: 1, options: ['1a'] }, { item: 2, quantity: 1, options: [] }] }),
+  );
+  await handleInbound({ phone: PHONE, text: 'one chiken shwarma' });
+  await handleInbound({ phone: PHONE, text: 'garlic and a cola' });
+  assert.deepEqual(sessions.get(PHONE).cart.map((l) => l.menuItemId), ['item-shawarma', 'item-cola']);
+
+  sessions.clearAll();
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'ar' });
+  modelTurns.push(turn('ar', 'تم.', { add: [{ item: 1, quantity: 2, options: ['1a'] }, { item: 2, quantity: 1, options: [] }] }));
+  await handleInbound({ phone: PHONE, text: 'أبي شاورمتين دجاج بالثوم وكولا' });
+  assert.deepEqual(sessions.get(PHONE).cart.map((l) => l.menuItemId), ['item-shawarma', 'item-cola']);
+  assert.equal(prompts.length, 3, 'the model was never asked twice');
+});
+
+test('"show my cart" lists the cart once, and "where is my order" answers without a lead-in', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }] });
+  modelTurns.push(
+    turn('en', 'You have 2 Chicken Shawarma with garlic, 3.000 dinars.', { action: 'show_cart' }),
+    turn('en', 'Let me check its status for you.', { action: 'order_status' }),
+    turn('en', 'Let me check its status for you.', { action: 'order_status' }),
+    turn('en', 'Emptied.', { action: 'clear_cart' }),
+    turn('en', 'Your cart has nothing.', { action: 'show_cart' }),
+  );
+  await handleInbound({ phone: PHONE, text: 'show my cart' });
+  assert.equal(sentTexts(calls).at(-1).text, 'Here is your cart:\n\n1. 2 × Chicken Shawarma (Garlic) — 3.000 KWD\nSubtotal: 3.000 KWD');
+
+  // No order known here (a new customer, or the server restarted since): never "you have no orders with us".
+  await handleInbound({ phone: PHONE, text: 'where is my order' });
+  assert.equal(sentTexts(calls).at(-1).text, 'I cannot find a recent order from this number. If you ordered earlier, please check with the restaurant.');
+  sessions.get(PHONE).lastOrderId = 'order-1';
+  await handleInbound({ phone: PHONE, text: 'where is my order' });
+  assert.equal(sentTexts(calls).at(-1).text, 'Your last order MD-1001 is currently: received, waiting for the kitchen.');
+
+  await handleInbound({ phone: PHONE, text: 'empty my cart' });
+  await handleInbound({ phone: PHONE, text: 'show my cart' });
+  assert.equal(sentTexts(calls).at(-1).text, 'Your cart is empty. What would you like to order?');
+});
+
+test('"which areas do you deliver to" gets the whole list from the website, by branch', async () => {
+  branches = [JAHRA, { ...ARDIYA, hours: [] }];
+  zones = [ZONE('Jahra', 'الجهراء'), ZONE('Naseem', 'النسيم'), ZONE('Salmiya', 'السالمية', { branchId: 'b-ardiya', branch: { id: 'b-ardiya', nameEn: 'Al Ardiya', openNow: true, nextOpen: null } })];
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  modelTurns.push(turn('en', 'We deliver to Jahra, Naseem and many more.', { action: 'delivery_areas' }), turn('ar', 'تفضل.', { action: 'delivery_areas' }), turn('en', 'Yes, we deliver to Salmiya.'));
+  await handleInbound({ phone: PHONE, text: 'which areas do you deliver to' });
+  assert.equal(sentTexts(calls).at(-1).text, 'We deliver to these areas:\n\n*From our Al Jahra branch*\nJahra, Naseem\n\n*From our Al Ardiya branch*\nSalmiya\n\nSend me your area and I will tell you the delivery fee.');
+  assert.match(prompts[0].messages[0].content, /Action "delivery_areas" when they ask which areas we deliver to/);
+  assert.doesNotMatch(prompts[0].messages[0].content, /latest message has the area name/);
+
+  await handleInbound({ phone: PHONE, text: 'وين توصلون؟' });
+  assert.equal(sentTexts(calls).at(-1).text, 'نوصل لهالمناطق:\n\n*من فرع Al Jahra*\nالجهراء، النسيم\n\n*من فرع العارضية*\nالسالمية\n\nاكتب لي منطقتك وأقول لك رسوم التوصيل.');
+
+  // An area named in the message is pointed out to the model, misspelt or not: it once said "we do not deliver there".
+  await handleInbound({ phone: PHONE, text: 'do you deliver to salmia?' });
+  assert.match(prompts[2].messages[0].content, /latest message has the area name "Salmiya", which is in the list above/);
+});
+
+test('a typed keyword is answered in its own language; a single Latin word keeps the language of the chat', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  await handleInbound({ phone: PHONE, text: 'المنيو' });
+  assert.equal(sessions.get(PHONE).lang, 'ar');
+  assert.match(sentMessages(calls).at(-1).text, /عشان تطلب/);
+  // Customers writing in Arabic type "menu" too.
+  await handleInbound({ phone: PHONE, text: 'menu' });
+  assert.equal(sessions.get(PHONE).lang, 'ar');
+  await handleInbound({ phone: PHONE, text: 'main menu' });
+  assert.equal(sessions.get(PHONE).lang, 'en');
+  assert.equal(sentMessages(calls).at(-1).text, 'How can I help you?');
+  assert.equal(prompts.length, 0);
+});
+
+test('when the restaurant phone is the number the bot answers on, the customer is told a normal call is meant', async () => {
+  const team = config.kitchen.whatsappNumber;
+  settings.contactPhone = '+965 22008080';
+  config.kitchen.whatsappNumber = '';
+  try {
+    wa.noteOwnNumber('+965 2200 8080');
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+    await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
+    assert.equal(sentTexts(calls).at(-1).text, 'Our team does not answer in this chat yet. Please call us on +965 22008080 (a normal phone call, not WhatsApp) and they will help you right away.');
+    await handleInbound({ phone: PHONE, replyId: 'menu:track', text: 'Track my order' });
+    assert.equal(sentTexts(calls).at(-1).text, 'I cannot find a recent order from this number. If you ordered earlier, please call us on +965 22008080 (a normal phone call, not WhatsApp) to check on it.');
+    sessions.get(PHONE).lang = 'ar';
+    await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'كلّم فريقنا' });
+    assert.match(sentTexts(calls).at(-1).text, /\+965 22008080 \(اتصال عادي، مو واتساب\)/);
+    // Another number is given as it is.
+    wa.noteOwnNumber('+1 555 000 0000');
+    sessions.get(PHONE).lang = 'en';
+    await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
+    assert.equal(sentTexts(calls).at(-1).text, 'Our team does not answer in this chat yet. Please call us on +965 22008080 and they will help you right away.');
+  } finally {
+    wa.noteOwnNumber('+1 555 000 0000');
+    config.kitchen.whatsappNumber = team;
+    delete settings.contactPhone;
+  }
+});

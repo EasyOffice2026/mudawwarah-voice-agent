@@ -7,7 +7,7 @@ import * as orders from './orders.js';
 import * as payment from './payment.js';
 import { t } from './copy.js';
 import { isCatalogEnabled, productListGroups, cartFromOrder } from './catalog.js';
-import { getBranches, getZones, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName } from './branches.js';
+import { getBranches, getZones, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName, zonesNamedIn } from './branches.js';
 import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js';
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
 import { branchPin, branchMapUrl } from './branchLocations.js';
@@ -27,6 +27,7 @@ import {
   missingFieldsNote,
   kuwaitMobile,
   optionGroups,
+  unaskedAdds,
 } from './agent.js';
 
 const RESTAURANT_NAME = 'Modawrah';
@@ -139,11 +140,21 @@ const priceOrder = (session, settings, catalogue, zone, orderType, promotions = 
   return { promotion, pricing: quote({ subtotal, orderType, zone, block: session.customer?.block, settings, promotion }) };
 };
 
+/**
+ * The restaurant's phone as the customer is given it. When it is the very number this chat is on (a landline that
+ * also carries the WhatsApp account), tapping it in WhatsApp would call the bot, so it says a normal call is meant.
+ */
+const contactText = (phone, lang) => {
+  const number = String(phone || '').trim();
+  if (!number) return null;
+  return wa.isOwnNumber(number) ? `${number} (${t(lang).phoneCallOnly})` : number;
+};
+
 /** The restaurant's own phone number (from its website settings) and whether a team number gets alerts here. */
-const teamContact = async () => {
+const teamContact = async (lang) => {
   let contact = null;
   try {
-    contact = String((await mdawra.getSettings()).contactPhone || '').trim() || null;
+    contact = contactText((await mdawra.getSettings()).contactPhone, lang);
   } catch {
     contact = null;
   }
@@ -300,7 +311,7 @@ export const placeOrder = async (session, settings, catalogue, branches = [], zo
     // 502: the website could not open its payment page, and cancelled the order it had just made.
     if (error.status === 502 && payment.viaWebsite()) return copy.paymentPageDown;
     // No answer in time: the website may still have placed the order, so "try again" would risk a second one.
-    if (mdawra.timedOut(error)) return copy.orderUnsure(String(settings.contactPhone || '').trim() || null);
+    if (mdawra.timedOut(error)) return copy.orderUnsure(contactText(settings.contactPhone, session.lang));
     // 409: something the menu here did not know yet (sold out, branch closed). The next message reads it fresh.
     if (error.status === 409) mdawra.clearCache();
     return error.status === 409 || error.status === 422 ? error.message : copy.orderFailed;
@@ -362,14 +373,27 @@ const orderItemsText = (order, lang) =>
 
 const orderStatus = async (session) => {
   const copy = t(session.lang);
-  if (!session.lastOrderId) return copy.noOrders;
+  const orderId = session.lastOrderId || orders.forPhone(session.phone)[0]?.id;
+  const none = async () => copy.noOrders((await teamContact(session.lang)).contact);
+  if (!orderId) return none();
   try {
-    const order = await mdawra.trackOrder(session.lastOrderId);
+    const order = await mdawra.trackOrder(orderId);
     return copy.lastOrderStatus(order.orderNumber, order.status);
   } catch (error) {
     // Only "no such order" means there is none; a website that did not answer is said as that.
-    return error.status === 404 ? copy.noOrders : copy.statusUnavailable;
+    return error.status === 404 ? none() : copy.statusUnavailable;
   }
+};
+
+/** Every delivery area, under the branch that serves it, in the customer's language. */
+const deliveryAreasText = (zones, branches, lang) => {
+  const groups = new Map();
+  for (const zone of zones) {
+    const branch = branches.find((b) => b.id === zone.branch?.id || b.id === zone.branchId) || zone.branch;
+    const name = branch ? branchName(branch, lang) : '';
+    groups.set(name, [...(groups.get(name) || []), zoneName(zone, lang)]);
+  }
+  return t(lang).deliveryAreas([...groups]);
 };
 
 /** Categories and items a customer can order right now, in menu order. */
@@ -590,7 +614,7 @@ const paymentLinkReply = async (session) => {
 const logComplaint = async (session, text) => {
   const record = orders.recordComplaint({ phone: session.phone, name: session.customer?.name || session.waName, orderNumber: session.lastOrderNumber, text });
   await orders.notifyKitchen(t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text));
-  const { contact, alerted } = await teamContact();
+  const { contact, alerted } = await teamContact(session.lang);
   return t(session.lang).complaintLogged(record.ref, contact, alerted);
 };
 
@@ -601,10 +625,19 @@ const CATALOGUE_WORDS = /^(menu|the menu|catalog(ue)?|المنيو|منيو)[\s!
 const asksForLink = (typed) => typed.split(/\s+/).length <= 6 && /(\blink\b|رابط|لينك|الرابط)/i.test(typed) && !/(\bmenu\b|منيو|قائمة|موقع|location)/i.test(typed);
 const GREETING = /^(hi+|hello+|hey+|hala|salam|good (morning|evening)|السلام عليكم|سلام|هلا|هلا والله|هلا وغلا|مرحبا|مرحبًا|أهلا|اهلا|مساء الخير|صباح الخير)[\s!.,،؟?]*$/i;
 
+/**
+ * The language a typed keyword asks for. Arabic script is Arabic. Two English words or more ("main menu",
+ * "send the link") are English. One Latin word ("menu", "link", "help") keeps the conversation's language:
+ * customers writing in Arabic type those words too.
+ */
+const keywordLang = (typed, current) => (/[\u0600-\u06FF]/.test(typed) ? 'ar' : /[a-z]/i.test(typed) && typed.split(/\s+/).length > 1 ? 'en' : current);
+
 /** Taps on the main menu and the catalogue lists, plus the "menu" and "link" keywords. */
 const handleMenu = async (session, { replyId, text }) => {
-  const copy = t(session.lang);
   const typed = (text || '').trim();
+  // A keyword used to be answered in the language of the customer's earlier messages, whatever it was written in.
+  if (!replyId && (MENU_WORDS.test(typed) || CATALOGUE_WORDS.test(typed) || asksForLink(typed))) session.lang = keywordLang(typed, session.lang);
+  const copy = t(session.lang);
   if (replyId === 'menu:browse') return catalogueMenu(session.lang, session.phone);
   if (replyId === 'menu:pickup') return branchesMenu(session.lang);
   const branchTap = /^branch:(.+)$/.exec(replyId || '');
@@ -617,7 +650,7 @@ const handleMenu = async (session, { replyId, text }) => {
   }
   if (replyId === 'menu:team') {
     await orders.notifyKitchen(t('en').kitchenHuman(session.phone, 'Tapped "Talk to our team"'));
-    const { contact, alerted } = await teamContact();
+    const { contact, alerted } = await teamContact(session.lang);
     return copy.humanHandoff(contact, alerted);
   }
   const category = /^cat:(.+):(\d+)$/.exec(replyId || '');
@@ -647,18 +680,42 @@ export const runAgent = async (session, text) => {
   const ownLang = !/^\s*\[/.test(text || '') && /[؀-ۿa-z]/i.test(text || '');
   if (ownLang) session.lang = detectLang(text, session.lang);
 
+  const recent = session.history.slice(-4);
   sessions.remember(session, 'user', text);
+  const system = systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones, promotions: config.promoCodes ? promotions : null, areasNamed: zonesNamedIn(text, zones) });
+  const ask = (extra = []) =>
+    openai.completeJson({ system, messages: [...session.history.map((h) => ({ role: h.role, content: h.content })), ...extra], schema: RESPONSE_SCHEMA, schemaName: 'sales_turn' });
   let result;
   try {
-    result = await openai.completeJson({
-      system: systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones, promotions: config.promoCodes ? promotions : null }),
-      messages: session.history.map((h) => ({ role: h.role, content: h.content })),
-      schema: RESPONSE_SCHEMA,
-      schemaName: 'sales_turn',
-    });
+    result = await ask();
   } catch (error) {
     console.error('[flow] completion failed', error.message);
     return copy.aiUnavailable;
+  }
+  // Nothing enters the cart that the customer did not ask for (see unaskedAdds). The model is told what it got
+  // wrong and answers the message again, so its reply fits the cart; whatever it then still adds unasked is left
+  // out here and the customer is told, in fixed words, how to get it.
+  let notAddedNote = null;
+  const itemNames = (entries) => entries.map((entry) => localName(entry.item, session.lang)).join(session.lang === 'ar' ? ' و' : ' and ');
+  const unasked = unaskedAdds(result, { cart: session.cart, catalogue, text, recent });
+  if (unasked.length) {
+    const wrong = unasked.map((entry) => `"${entry.item.nameEn}"`).join(' and ');
+    console.warn(`[flow] the model added ${unasked.length} item(s) the customer did not ask for; asking it again`);
+    try {
+      result = await ask([
+        {
+          role: 'system',
+          content: `Your answer put ${wrong} in "add", but the customer did not ask for ${wrong} in their latest message. Answer their latest message again. Put in "add" only what they asked for in it. If you believe they may also want ${wrong}, ask them in your reply; do not add it and do not say it was added.`,
+        },
+      ]);
+    } catch (error) {
+      console.error('[flow] second completion failed, using the first without the unasked items', error.message);
+    }
+    const still = unaskedAdds(result, { cart: session.cart, catalogue, text, recent });
+    if (still.length) {
+      result = { ...result, add: (result.add || []).filter((add) => !still.some((entry) => entry.no === add.item)) };
+      notAddedNote = t(session.lang).notAdded(itemNames(still), still.length > 1);
+    }
   }
 
   if (!ownLang && (result.lang === 'ar' || result.lang === 'en')) session.lang = result.lang;
@@ -728,6 +785,7 @@ export const runAgent = async (session, text) => {
   if (droppedNote) parts.push(droppedNote);
   if (missingOptions.length) parts.push(missingOptionsNote(session.lang, missingOptions));
   if (promoNote) parts.push(promoNote);
+  if (notAddedNote) parts.push(notAddedNote);
   switch (action) {
     case 'show_menu':
       list = mainMenu(session.lang).list;
@@ -765,8 +823,17 @@ export const runAgent = async (session, text) => {
         parts.push(t(session.lang).complaintAsk);
       }
       break;
+    case 'delivery_areas':
+      // The whole list, from the website: the model named three areas "and many more", or promised a list.
+      if (zones.length) {
+        parts[0] = null;
+        parts.push(deliveryAreasText(zones, branches, session.lang));
+      }
+      break;
     case 'show_cart':
-      parts.push(describeCart(session.cart, catalogue, session.lang));
+      // Only the real cart: the model's own line listed the items a second time.
+      parts[0] = session.cart.length ? t(session.lang).cartIntro : t(session.lang).cartEmpty;
+      if (session.cart.length) parts.push(describeCart(session.cart, catalogue, session.lang));
       break;
     case 'clear_cart':
       session.cart = [];
@@ -774,11 +841,13 @@ export const runAgent = async (session, text) => {
       parts.push(t(session.lang).cartCleared);
       break;
     case 'order_status':
+      // The answer itself, without "let me check" in front of it.
+      parts[0] = null;
       parts.push(await orderStatus(session));
       break;
     case 'human': {
       await orders.notifyKitchen(t('en').kitchenHuman(session.phone, text));
-      const { contact, alerted } = await teamContact();
+      const { contact, alerted } = await teamContact(session.lang);
       parts[0] = null;
       parts.push(t(session.lang).humanHandoff(contact, alerted));
       break;
@@ -802,7 +871,7 @@ export const runAgent = async (session, text) => {
   const reply = parts.filter(Boolean).join('\n\n');
   // Remember what the customer actually saw, so the model does not build on a line that was replaced. What the
   // system said about a promo code or a sold-out item is kept with the model's own line, so it is not said twice.
-  sessions.remember(session, 'assistant', parts[0] === result.reply ? [result.reply, droppedNote, promoNote].filter(Boolean).join('\n\n') : reply);
+  sessions.remember(session, 'assistant', parts[0] === result.reply ? [result.reply, droppedNote, promoNote, notAddedNote].filter(Boolean).join('\n\n') : reply);
   sessions.save(session);
   return { text: reply, buttons, list, productLists, catalogMessage, flow, cta, menuText, locations, photos: photosFor(result.photos, catalogue, session.lang) };
 };
@@ -883,7 +952,7 @@ export const handleAfterSales = async (session, { text, replyId, picked = false 
     if (buttonMatch[1] === 'notreceived') {
       await orders.notifyKitchen(t('en').kitchenProblem(entry.orderNumber, entry.phone));
       orders.untrack(entry.id);
-      const { contact, alerted } = await teamContact();
+      const { contact, alerted } = await teamContact(session.lang);
       return copy.receiptProblem(contact, alerted);
     }
     session.feedback = { orderId: entry.id, stage: 'RATING' };

@@ -75,6 +75,7 @@ app.post('/webhook', (req, res) => {
         const why = (status.errors || []).map((e) => `${e.code} ${e.title || ''}${e.error_data?.details ? ` (${e.error_data.details})` : ''}`.trim()).join('; ');
         console.error(`[webhook] message to …${String(status.recipient_id || '').slice(-4)} was not delivered: ${why || 'no reason given'}`);
       }
+      wa.noteOwnNumber(value.metadata?.display_phone_number);
       const contacts = value.contacts || [];
       for (const message of value.messages || []) {
         if (isDuplicate(message.id)) continue;

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { menu, settings } from './helpers.js';
-import { buildCatalogue, applyCartChanges, applyCustomerDetails, priceCart, missingForOrder, allowedPaymentMethods, systemPrompt, RESPONSE_SCHEMA } from '../src/agent.js';
+import { buildCatalogue, applyCartChanges, applyCustomerDetails, priceCart, missingForOrder, allowedPaymentMethods, systemPrompt, RESPONSE_SCHEMA, unaskedAdds } from '../src/agent.js';
 import { blank } from '../src/sessions.js';
 
 const catalogue = buildCatalogue(menu);
@@ -111,4 +111,25 @@ test('response schema is strict-mode compatible (every property required, no add
     if (schema.items) check(schema.items);
   };
   check(RESPONSE_SCHEMA);
+});
+
+test('unaskedAdds: a new item must be named in the message, or be the answer to what was just said', () => {
+  const both = { add: [{ item: 1, quantity: 1, options: ['1a'] }, { item: 2, quantity: 1, options: [] }] };
+  const cola = { add: [{ item: 2, quantity: 1, options: [] }] };
+  const left = (result, context) => unaskedAdds(result, { catalogue, ...context }).map((entry) => entry.item.id);
+  const price = [{ role: 'user', content: 'how much is the cola' }, { role: 'assistant', content: 'A cola is 0.500 dinars. Would you like one?' }];
+  const later = [...price, { role: 'user', content: 'where are you' }, { role: 'assistant', content: 'In Jahra.' }, { role: 'user', content: 'until when' }, { role: 'assistant', content: 'We are open 24 hours.' }];
+
+  assert.deepEqual(left(both, { text: 'one chicken shawarma with garlic', recent: later }), ['item-cola'], 'the reported case');
+  assert.deepEqual(left(both, { text: 'one chicken shawarma with garlic', recent: price }), ['item-cola'], 'even right after the price question');
+  assert.deepEqual(left(both, { text: 'yes and one chicken shawarma with garlic', recent: price }), [], 'a yes to the offer, with another item');
+  assert.deepEqual(left(cola, { text: 'yes', recent: price }), []);
+  assert.deepEqual(left(cola, { text: 'ok', recent: later }), ['item-cola'], 'the offer is too far back to be what "ok" answers');
+  assert.deepEqual(left(cola, { text: 'a pizza please', recent: [] }), ['item-cola'], 'not on the menu is not "the closest item"');
+  assert.deepEqual(left(both, { text: 'shwarma chiken w cola', recent: [] }), []);
+  assert.deepEqual(left(both, { text: 'واحد شاورما وكولا', recent: [] }), []);
+  // Already in the cart: a change of quantity or options is not a new item.
+  assert.deepEqual(left(cola, { text: 'make it three', recent: [], cart: [{ menuItemId: 'item-cola', quantity: 1, optionIds: [] }] }), []);
+  // Waiting for its sauce since the last message: added together with something else that is named now.
+  assert.deepEqual(left(both, { text: 'garlic and a cola', recent: [{ role: 'user', content: 'one chicken shawarma' }, { role: 'assistant', content: 'Which sauce?' }] }), []);
 });

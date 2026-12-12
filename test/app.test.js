@@ -40,7 +40,7 @@ beforeEach(() => {
 
 const sign = (body) => `sha256=${crypto.createHmac('sha256', 'app-secret').update(body).digest('hex')}`;
 const webhookBody = (message) =>
-  JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '12345' }, contacts: [{ wa_id: '96555', profile: { name: 'Ali' } }], messages: [message] } }] }] });
+  JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '12345', display_phone_number: '965 2200 8080' }, contacts: [{ wa_id: '96555', profile: { name: 'Ali' } }], messages: [message] } }] }] });
 
 test('health reports what is configured', async () => {
   const res = await fetch(`${base}/health`);
@@ -161,4 +161,15 @@ test('a reply Meta could not deliver is written to the log with its reason, with
     console.error = realError;
   }
   assert.deepEqual(logged, ['[webhook] message to …1234 was not delivered: 131030 Recipient phone number not in allowed list']);
+});
+
+test('the number the bot answers on is learned from the webhook', async () => {
+  const body = webhookBody({ id: 'wamid.own-number', from: '96555', type: 'sticker', sticker: {} });
+  const res = await fetch(`${base}/webhook`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': sign(body) }, body });
+  assert.equal(res.status, 200);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(wa.isOwnNumber('+965 22008080'), true);
+  assert.equal(wa.isOwnNumber('22008080'), true, 'without the country code');
+  assert.equal(wa.isOwnNumber('+965 22001111'), false);
+  assert.equal(wa.isOwnNumber(''), false);
 });

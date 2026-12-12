@@ -6,6 +6,7 @@
  */
 
 import { matchZone } from './branches.js';
+import { wordsOf, sameWord, arabicForms } from './words.js';
 
 /**
  * The 8 digits of a Kuwait mobile number, or null. The website takes orders for Kuwait numbers only (8 digits
@@ -23,7 +24,7 @@ export const kuwaitMobile = (value) => {
 export const money = (value) => `${Number(value).toFixed(3)} KWD`;
 const round3 = (value) => Number(Number(value).toFixed(3));
 
-export const ACTIONS = ['none', 'show_cart', 'place_order', 'clear_cart', 'order_status', 'human', 'show_menu', 'browse_menu', 'payment_link', 'complaint', 'branch_location'];
+export const ACTIONS = ['none', 'show_cart', 'place_order', 'clear_cart', 'order_status', 'human', 'show_menu', 'browse_menu', 'payment_link', 'complaint', 'branch_location', 'delivery_areas'];
 export const ADDRESS_FIELDS = ['area', 'block', 'street', 'building'];
 
 const nullableString = { type: ['string', 'null'] };
@@ -250,13 +251,13 @@ const promotionLines = (promotions) =>
     })
     .join('\n');
 
-export const systemPrompt = ({ settings, catalogue, session, restaurantName, onlinePayment = false, viaWebsite = false, branches = [], branchStatus = () => ({ open: true }), zones = [], promotions = null }) => {
+export const systemPrompt = ({ settings, catalogue, session, restaurantName, onlinePayment = false, viaWebsite = false, branches = [], branchStatus = () => ({ open: true }), zones = [], promotions = null, areasNamed = [] }) => {
   const isOpen = settings.isOpen !== 'false';
   const { missing, orderType } = missingForOrder(session, settings, branches, zones);
   const chosenBranch = branches.find((b) => b.id === session.pickupLocationId);
   const zone = zones.length && session.customer?.area ? matchZone(session.customer.area, zones) : null;
   const deliveryAreas = zones.length
-    ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch; areas are separated by ";" and written English / Arabic)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead; still add the items they asked for to the cart, so they do not have to repeat them. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones.\n`
+    ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch; areas are separated by ";" and written English / Arabic)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead; still add the items they asked for to the cart, so they do not have to repeat them. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones.\n- Action "delivery_areas" when they ask which areas we deliver to or for the list of areas: the system sends the whole list, so never name a few areas as examples and never say you are sending the list without this action. A question about ONE area you answer yourself from the list.\n${areasNamed.length ? `- The customer's latest message has the area name ${areasNamed.map((z) => `"${z.nameEn}"`).join(' and ')}, which is in the list above: if they ask whether we deliver there, or give it as their area, the answer is YES.\n` : ''}`
     : '';
   const payments = allowedPaymentMethods(settings, onlinePayment, viaWebsite);
   const paymentRule = !payments.length
@@ -304,8 +305,8 @@ PERSONALITY
 SELLING
 - Sell only from the CATALOGUE below. If something is not on it, say so and offer the closest item.
 - Suggest at most one relevant extra per turn (a popular item, a drink or a side) when it fits naturally; never pushy, never repeat a declined suggestion. An extra is always another CATALOGUE item by name, never a sauce, topping or add-on that is not listed, and never a question the customer must answer before the item is added.
-- Add items with "add" only when the customer clearly asked for them. If an item has a REQUIRED option group the customer did not specify, do NOT add it — ask which option they want and list the choices briefly. Only ask about a REQUIRED group of that exact item; never ask about optional groups (add them only when the customer names them), and never take options from a neighbouring item or invent sizes, flavours or spice levels. An item with no REQUIRED line directly under its own number is added straight away. If they ask for an option the item does not have (e.g. a sauce), add the item and say in a few words that this option is not available for it. Quantities 1-20.
-- Use catalogue numbers and option codes; never state a price that is not in the catalogue. After adding, confirm what was added and the cart subtotal, then ask if they want anything else or to complete the order.
+- Add items with "add" only when the customer clearly asked for them. A question about an item (its price, what is in it) is not an order: after answering it, the item goes in "add" only once the customer says yes to it or orders it by name, never together with something else they order later. If an item has a REQUIRED option group the customer did not specify, do NOT add it — ask which option they want and list the choices briefly. Only ask about a REQUIRED group of that exact item; never ask about optional groups (add them only when the customer names them), and never take options from a neighbouring item or invent sizes, flavours or spice levels. An item with no REQUIRED line directly under its own number is added straight away. If they ask for an option the item does not have (e.g. a sauce), add the item and say in a few words that this option is not available for it. Quantities 1-20.
+- Use catalogue numbers and option codes; never state a price that is not in the catalogue. After adding, confirm what was added and the cart subtotal, then ask if they want anything else or to complete the order. Say it as done ("I added 2 Karak"), never "I can add" or "I will add": an item in "add" is in the cart at once.
 - "remove" takes cart line numbers from CURRENT CART.
 - You CAN show photos: put up to 3 catalogue numbers in "photos" when the customer asks to see items, asks for pictures, or asks what something looks like. The photos arrive with the item name and price, so keep your reply short. Never say you cannot show pictures.
 - Items in CURRENT CART are already added. Never put them in "add" again just to confirm them. Only when the customer changes how many they want, send the item with the new TOTAL quantity. To change the options of an item already in the cart, put its line in "remove" and "add" it again with the options they now want.
@@ -324,7 +325,7 @@ COMPLETING THE ORDER
 - Never say you are sending something (a location, a photo, a link, a file, a menu) unless one of these actions sends it.
 - "payment_link" when they ask for the payment link, to pay online or by KNET/card, or just say "link"/"رابط". The system sends a link for the exact order amount; never write a link or an amount yourself.
 - "complaint" when they complain or report a problem (late, wrong or missing item, cold food, rude driver…). Put their description in "complaint"; if they have not said what went wrong yet, leave it null and the system asks. Be apologetic and brief; the system gives them a reference number.
-- With any of these actions (show_menu, browse_menu, branch_location, payment_link, complaint, order_status, human) the system adds its own message right after your reply. So your reply is ONE short lead-in that fits it, e.g. "حاضر، تفضل" / "Sure, here you go" or a one-line apology. Never ask for an order number (the system finds their latest order), never ask them to describe a complaint they already described, and never say you will handle something yourself that the system passes to the team.
+- With any of these actions (show_menu, browse_menu, branch_location, delivery_areas, payment_link, complaint, order_status, show_cart, human) the system adds its own message right after your reply. So your reply is ONE short lead-in that fits it, e.g. "حاضر، تفضل" / "Sure, here you go" or a one-line apology. Never ask for an order number (the system finds their latest order), never ask them to describe a complaint they already described, and never say you will handle something yourself that the system passes to the team.
 - "[Sent a cart from the WhatsApp catalogue: …]", "[Sent a cart from the menu page: …]" or "[Picked in the WhatsApp order form: …]" means the customer chose items and quantities on a WhatsApp screen and sent them. Those items are ALREADY in CURRENT CART: never put them in "add". Thank them in one short sentence, then ask for what is still missing; if nothing is missing, set "place_order".
 - Always use "payment_link" when they ask for the link, even if no order is placed yet; the system knows what to do.
 ${isOpen ? '' : `- The restaurant is CLOSED now (hours: ${hours}). Take items into the cart if they like, but explain the order can only be placed during working hours.\n`}
@@ -340,6 +341,53 @@ Still missing: ${missing.length ? missing.join(', ') : 'nothing — ready to pla
 
 CATALOGUE (prices in KWD)
 ${catalogue.text}`;
+};
+
+// Words in an item's name that do not show the item was meant ("with" in "Eggs with Cheese").
+const NAME_FILLERS = new Set(['with', 'and', 'the', 'for', 'مع', 'من', 'على']);
+const nameWords = (item) =>
+  [item.nameEn, item.nameAr]
+    .flatMap(wordsOf)
+    .filter((word) => word.length >= 3 && !/^[\d٠-٩]+$/.test(word) && !NAME_FILLERS.has(word))
+    .flatMap(arabicForms);
+const saidWords = (text) => wordsOf(text).flatMap(arabicForms);
+/** Whether the words name the item: one word of its English or Arabic name, give or take a letter ("shwarma"). */
+const names = (said, item) => nameWords(item).some((word) => said.some((other) => sameWord(word, other)));
+const SAYS_YES = /^(yes|yeah|yep|yup|ok|okay|sure|too|also|both|اي|ايه|ايوه|نعم|اوكي|اوك|تمام|اكيد|ضيفه|ضيفها|ضيفهم|بعد|كلهم)$/;
+
+/**
+ * The items in the model's "add" that the customer did not ask for. The model is told to add only what was asked
+ * for, and now and then does not: a customer asked the price of a shawarma, ordered "2 karak" three messages
+ * later, and got the shawarma in the cart as well. So a NEW item (one not in the cart yet) is only added when:
+ * - this message names it (a word of its English or Arabic name, give or take a letter); or
+ * - this message names none of the new items (a "yes", "two", "garlic") and the item was named in the last two
+ *   exchanges: the customer is answering what was just said; or
+ * - this message names another new item, and this one either was waiting for a required choice (it could not be
+ *   added when it was asked for) or was offered in the last reply and the message says yes to it.
+ * `recent` is the conversation before this message, oldest first: [{ role, content }].
+ * Returns the catalogue entries to leave out; the caller asks the model again and tells the customer.
+ */
+export const unaskedAdds = (result, { cart = [], catalogue, text = '', recent = [] }) => {
+  const inCart = new Set((cart || []).map((line) => line.menuItemId));
+  const fresh = [];
+  for (const add of result.add || []) {
+    const entry = catalogue.items.find((c) => c.no === add.item);
+    if (!entry || Math.round(Number(add.quantity)) <= 0 || inCart.has(entry.item.id) || fresh.includes(entry)) continue;
+    fresh.push(entry);
+  }
+  if (!fresh.length) return [];
+  const said = saidWords(text);
+  const before = saidWords(recent.slice(-4).map((h) => h.content).join(' '));
+  const named = fresh.filter((entry) => names(said, entry.item));
+  if (!named.length) return fresh.filter((entry) => !names(before, entry.item));
+  const lastReply = saidWords([...recent].reverse().find((h) => h.role === 'assistant')?.content || '');
+  const saysYes = wordsOf(text).some((word) => SAYS_YES.test(word));
+  return fresh.filter((entry) => {
+    if (named.includes(entry)) return false;
+    const neededChoice = optionGroups(entry.options).some((group) => group.required);
+    if (neededChoice && names(before, entry.item)) return false;
+    return !(saysYes && names(lastReply, entry.item));
+  });
 };
 
 /** Validates and applies the model's cart edits. */

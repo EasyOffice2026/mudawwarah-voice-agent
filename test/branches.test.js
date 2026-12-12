@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import './helpers.js';
-import { isBranchOpen, todaysHours, nextOpening, branchName, matchZone } from '../src/branches.js';
+import { isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zonesNamedIn } from '../src/branches.js';
 
 // Kuwait is UTC+3: 2026-10-01 is a Thursday (day 4). 10:00 Kuwait = 07:00 UTC.
 const at = (kuwaitTime, date = '2026-10-01') => new Date(`${date}T${kuwaitTime}:00+03:00`);
@@ -73,4 +73,45 @@ test('an area with a block or "city" still matches, preferring the longest name;
   assert.equal(matchZone('Qurain block 2', zones).id, 'qurain');
   assert.equal(matchZone('الري', zones).id, 'rai');
   assert.equal(matchZone('البيري', zones), null, '"ري" is too short to match inside other words');
+});
+
+test('an area one letter off a single zone still matches; one that could be two zones does not', () => {
+  const zones = [
+    { id: 'ahmad', nameEn: 'Sabah Al-Ahmad', nameAr: 'صباح الأحمد' },
+    { id: 'salem', nameEn: 'Sabah Al-Salem', nameAr: 'صباح السالم' },
+    { id: 'salmiya', nameEn: 'Salmiya', nameAr: 'السالمية' },
+    { id: 'salhiya', nameEn: 'Salhiya', nameAr: 'الصالحية' },
+    { id: 'naseem', nameEn: 'Naseem', nameAr: 'النسيم' },
+    { id: 'naeem', nameEn: 'Naeem', nameAr: 'النعيم' },
+    { id: 'hawally', nameEn: 'Hawally', nameAr: 'حولي' },
+    { id: 'salam', nameEn: 'Salam', nameAr: 'السلام' },
+  ];
+  // The branch is "Sabah Al Ahmed" on the website and its delivery area "Sabah Al-Ahmad".
+  assert.equal(matchZone('Sabah Al Ahmed', zones).id, 'ahmad');
+  assert.equal(matchZone('sabah al ahmed block 2', zones).id, 'ahmad');
+  assert.equal(matchZone('Salmia', zones).id, 'salmiya');
+  assert.equal(matchZone('Salhia', zones).id, 'salhiya');
+  assert.equal(matchZone('Hawalli', zones).id, 'hawally');
+  assert.equal(matchZone('Naeem', zones).id, 'naeem');
+  assert.equal(matchZone('Nasem', zones), null, 'Naseem or Naeem: the customer is asked again');
+  assert.equal(matchZone('Salwa', zones), null, 'a short name must be exact: Salwa is not Salam');
+  assert.equal(matchZone('Dubai', zones), null);
+});
+
+test('areas named in a sentence are found as whole words, in either language', () => {
+  const zones = [
+    { id: 'salmiya', nameEn: 'Salmiya', nameAr: 'السالمية' },
+    { id: 'doha', nameEn: 'Doha', nameAr: 'الدوحة' },
+    { id: 'salem', nameEn: 'Sabah Al-Salem', nameAr: 'صباح السالم' },
+    { id: 'ali', nameEn: 'Ali Sabah Al-Salem', nameAr: 'علي صباح السالم' },
+    { id: 'fahaheel', nameEn: 'Fahaheel', nameAr: 'الفحيحيل' },
+  ];
+  const ids = (text) => zonesNamedIn(text, zones).map((z) => z.id);
+  assert.deepEqual(ids('do you deliver to salmiya'), ['salmiya']);
+  assert.deepEqual(ids('do you deliver to salmia?'), ['salmiya']);
+  assert.deepEqual(ids('توصلون للسالمية؟'), ['salmiya']);
+  assert.deepEqual(ids('أنا في الفحيحيل قطعة 3'), ['fahaheel']);
+  assert.deepEqual(ids('i live in ali sabah al salem'), ['ali'], 'the longest name wins its place in the sentence');
+  assert.deepEqual(ids('do you have pepsi'), [], '"do have" is not Doha');
+  assert.deepEqual(ids('i want 2 karak and 1 pizza'), []);
 });

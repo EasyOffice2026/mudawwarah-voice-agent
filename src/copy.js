@@ -211,8 +211,15 @@ const dictionary = {
     askComments: 'Thank you! Any comments on the food, the delivery or our service? Reply "no" to skip.',
     feedbackThanks: 'Thank you for your feedback — it goes straight to the team. See you next time!',
     lastOrderStatus: (n, status) => `Your last order ${n} is currently: ${dictionary.en.statusLabel[status] || String(status).toLowerCase()}.`,
-    noOrders: 'You have no orders with us yet.',
+    // After a restart on a host without a disk the bot no longer knows the order, so it never says "you have none".
+    noOrders: (contact = null) => `I cannot find a recent order from this number.${contact ? ` If you ordered earlier, please call us on ${contact} to check on it.` : ' If you ordered earlier, please check with the restaurant.'}`,
     cartCleared: 'Your cart is empty now. What would you like?',
+    cartIntro: 'Here is your cart:',
+    cartEmpty: 'Your cart is empty. What would you like to order?',
+    notAdded: (items, many = false) => `I did not add ${items} to your cart, because I am not sure you asked for ${many ? 'them' : 'it'}. Reply "yes" if you want ${many ? 'them' : 'it'}.`,
+    deliveryAreas: (groups) =>
+      ['We deliver to these areas:', ...groups.map(([branch, areas]) => `${branch ? `*From our ${branch} branch*\n` : ''}${areas.join(', ')}`), 'Send me your area and I will tell you the delivery fee.'].join('\n\n'),
+    phoneCallOnly: 'a normal phone call, not WhatsApp',
     humanHandoff: (contact = null, alerted = true) =>
       alerted
         ? `I have passed this to the restaurant team; someone will get back to you here shortly.${contact ? ` For anything urgent, call ${contact}.` : ''}`
@@ -372,8 +379,14 @@ const dictionary = {
     askComments: 'شكراً! أي ملاحظات على الأكل أو التوصيل أو الخدمة؟ رد "لا" للتخطي.',
     feedbackThanks: 'شكراً على ملاحظاتك — توصل للفريق مباشرة. نشوفك المرة الجاية!',
     lastOrderStatus: (n, status) => `آخر طلب لك ${n} حالته الآن: ${dictionary.ar.statusLabel[status] || status}.`,
-    noOrders: 'ما عندك طلبات سابقة عندنا.',
+    noOrders: (contact = null) => `ما لقيت طلب قريب من هالرقم.${contact ? ` إذا طلبت قبل، اتصل علينا على ${contact} وتأكد من طلبك.` : ' إذا طلبت قبل، تأكد من المطعم لو سمحت.'}`,
     cartCleared: 'السلة فاضية الحين. شنو تبي تطلب؟',
+    cartIntro: 'هذي سلتك:',
+    cartEmpty: 'سلتك فاضية. شنو تحب تطلب؟',
+    notAdded: (items, many = false) => `ما ضفت ${items} للسلة، لأني مو متأكد إنك ${many ? 'طلبتهم' : 'طلبته'}. رد "إي" إذا ${many ? 'تبيهم' : 'تبيه'}.`,
+    deliveryAreas: (groups) =>
+      ['نوصل لهالمناطق:', ...groups.map(([branch, areas]) => `${branch ? `*من فرع ${branch}*\n` : ''}${areas.join('، ')}`), 'اكتب لي منطقتك وأقول لك رسوم التوصيل.'].join('\n\n'),
+    phoneCallOnly: 'اتصال عادي، مو واتساب',
     humanHandoff: (contact = null, alerted = true) =>
       alerted
         ? `حوّلت الموضوع لفريق المطعم وبيردون عليك هنا قريباً.${contact ? ` وإذا الموضوع مستعجل اتصل على ${contact}.` : ''}`
