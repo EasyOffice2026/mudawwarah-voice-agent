@@ -11,12 +11,12 @@ export const BRANCH_PINS = {
   // 'al ardiya': { lat: 29.0, lng: 47.0 },
 };
 
-/** The restaurant's own Google Maps links (received 2026-12-12), keyed like the pins. */
+/** The restaurant's own Google Maps links (received 2026-12-12 and 13), keyed like the pins. */
 export const BRANCH_MAP_LINKS = {
   'al aqeelah': 'https://maps.app.goo.gl/d1YHzTKYp77SmJ3q8',
   'al ardiya': 'https://maps.app.goo.gl/aEdBtXKmx4DEbPmm9',
   'al jahra': 'https://maps.app.goo.gl/eadptw3iVv1mGLN46',
-  // Sabah Al Ahmed: the link we were given opens the Al Aqeelah branch, so it waits for the right one.
+  'sabah al ahmed': 'https://maps.app.goo.gl/jAuHnMwqUrwntckB9',
 };
 
 const key = (branch) => String(branch?.nameEn || '').trim().toLowerCase();

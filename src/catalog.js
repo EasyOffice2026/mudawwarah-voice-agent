@@ -44,7 +44,8 @@ export const productListGroups = (categories, lang = 'en') => {
 
 /** Maps a WhatsApp cart order onto cart lines; unknown or unavailable products are reported, not added. */
 export const cartFromOrder = (productItems, categories) => {
-  const byId = new Map(orderable(categories).flatMap((c) => c.items.map((i) => [i.id, i])));
+  // A hidden copy of a dish (menuCopies.js) orders the dish that is shown.
+  const byId = new Map(orderable(categories).flatMap((c) => c.items.flatMap((i) => [i.id, ...(i.alsoIds || [])].map((id) => [id, i]))));
   const lines = [];
   const unavailable = [];
   for (const product of productItems || []) {

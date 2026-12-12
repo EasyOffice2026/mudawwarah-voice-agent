@@ -666,7 +666,12 @@ export const runAgent = async (session, text) => {
   const detailsBefore = JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]);
   const { cart, missingOptions } = applyCartChanges(session.cart, result, catalogue);
   session.cart = cart;
+  const refusedBefore = session.paymentRefused;
   applyCustomerDetails(session, result, { onlinePayment, allowed: paymentChoices(settings) });
+  // "Can I pay cash?" under the order summary is a question, not a yes. The summary is shown again, saying that
+  // way of paying is not available, and only a yes to that one places the order. Once told, a later yes counts
+  // even if the model names the refused method again.
+  if (session.paymentRefused && session.paymentRefused !== refusedBefore) session.awaitingConfirmation = false;
   applyBranchChoice(session, result, branches);
   settleOrderType(session, settings);
   // A promo code is checked here against the codes running on the website, and the customer is told the result in

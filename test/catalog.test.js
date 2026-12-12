@@ -8,6 +8,7 @@ import * as mdawra from '../src/mdawra.js';
 import * as wa from '../src/whatsapp.js';
 import { productListGroups, cartFromOrder, catalogProducts, syncCatalog } from '../src/catalog.js';
 import { handleInbound } from '../src/flow.js';
+import { withoutCopies } from '../src/menuCopies.js';
 
 const PHONE = '96550001111';
 const item = (id, extra = {}) => ({ id, nameEn: `Item ${id}`, price: '1', image: { url: `https://cdn.test/${id}.png` }, options: [], ...extra });
@@ -45,6 +46,45 @@ test('a WhatsApp cart order maps onto menu items; unknown products are reported,
     { menuItemId: 'item-cola', quantity: 3, optionIds: [] },
   ]);
   assert.deepEqual(unavailable, ['old-item']);
+});
+
+// Shaped like the website: "Picks" repeats dishes of the real categories as separate items with their own IDs.
+const withPicks = () => [
+  { id: 'picks', nameEn: 'Picks for you', items: [item('p-pepsi', { nameEn: 'Pepsi', price: '0.2' }), item('p-box', { nameEn: 'Potato box', price: '0.75' }), item('p-turki', { nameEn: 'TURKI', price: '0.7' })] },
+  { id: 'sandwiches', nameEn: 'Sandwiches', items: [item('s-turki', { nameEn: 'Turki ', price: '0.700' }), item('s-big-turki', { nameEn: 'TURKI', price: '1.2' })] },
+  { id: 'drinks', nameEn: 'Drinks', items: [item('d-pepsi', { nameEn: 'Pepsi', price: '0.200' }), item('d-diet', { nameEn: 'Pepsi Diet', price: '0.2' })] },
+];
+
+test('a dish the website lists twice is shown once on WhatsApp, in its own category', () => {
+  const shown = withoutCopies(withPicks());
+  assert.deepEqual(shown.map((c) => [c.nameEn, c.items.map((i) => i.id)]), [
+    ['Picks for you', ['p-box']],
+    ['Sandwiches', ['s-turki', 's-big-turki']],
+    ['Drinks', ['d-pepsi', 'd-diet']],
+  ]);
+  assert.deepEqual(shown[2].items[0].alsoIds, ['p-pepsi']);
+  assert.equal(catalogProducts(shown).length, 5, 'the feed drops the copies, so Meta removes them from the catalogue');
+  assert.deepEqual(productListGroups(shown)[0].map((s) => s.productIds.length), [1, 2, 2]);
+});
+
+test('a copy stays when the dish in its own category is sold out, and a menu without copies is left as it is', () => {
+  const menuWithSoldOut = withPicks();
+  menuWithSoldOut[2].items[0].isOutOfStock = true;
+  assert.deepEqual(withoutCopies(menuWithSoldOut).map((c) => c.items.map((i) => i.id)), [['p-pepsi', 'p-box'], ['s-turki', 's-big-turki'], ['d-diet']]);
+  assert.equal(withoutCopies(liveLike), liveLike);
+  // The same item sitting in two categories (one ID) is not a copy: product messages already show it once.
+  const shared = item('shared');
+  const twoPlaces = [{ id: 'a', nameEn: 'A', items: [shared] }, { id: 'b', nameEn: 'B', items: [shared] }];
+  assert.equal(withoutCopies(twoPlaces), twoPlaces);
+});
+
+test('a cart that still holds a hidden copy orders the dish that is shown', () => {
+  const { lines, unavailable } = cartFromOrder([{ retailerId: 'p-pepsi', quantity: 2 }, { retailerId: 'd-pepsi', quantity: 1 }, { retailerId: 'p-box', quantity: 1 }], withoutCopies(withPicks()));
+  assert.deepEqual(lines, [
+    { menuItemId: 'd-pepsi', quantity: 3, optionIds: [] },
+    { menuItemId: 'p-box', quantity: 1, optionIds: [] },
+  ]);
+  assert.deepEqual(unavailable, []);
 });
 
 test('catalogue products carry photo, KWD price, availability and the menu item ID', () => {

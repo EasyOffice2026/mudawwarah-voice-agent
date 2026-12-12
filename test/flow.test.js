@@ -482,6 +482,40 @@ test('"link" while an order is still being put together reviews it with online p
   assert.match(sentTexts(calls).at(-1).text, /Order MD-1001 is reserved — total 4\.000 KWD\.\n2 × Chicken Shawarma \(Garlic\)\nPay securely/);
 });
 
+test('asking for cash under the order summary does not place the order: the summary comes again, then a yes places it', async () => {
+  const before = { methods: settings.paymentMethods, online: settings.onlinePayment, provider: config.payment.provider };
+  Object.assign(settings, { paymentMethods: 'KNET,APPLE_PAY', onlinePayment: 'true' });
+  config.payment.provider = 'website';
+  try {
+    Object.assign(sessions.get(PHONE), {
+      greeted: true,
+      lang: 'en',
+      cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }],
+      customer: { name: 'Sara', area: 'Salmiya', block: '4', street: '5', building: '12', notes: null },
+      orderType: 'DELIVERY',
+    });
+    modelTurns.push(turn('en', 'Sure.', { action: 'place_order' }));
+    await handleInbound({ phone: PHONE, text: "that's all" });
+    assert.equal(sessions.get(PHONE).awaitingConfirmation, true);
+
+    // The model answers a cash question with CASH and "place_order", as its instructions for link-only payment say.
+    modelTurns.push(turn('en', 'Payment is by link only.', { paymentMethod: 'CASH', action: 'place_order' }));
+    await handleInbound({ phone: PHONE, text: 'can I pay cash when it arrives?' });
+    assert.equal(createdOrders.length, 0, 'a question about cash is not a yes');
+    assert.match(sentMessages(calls).at(-1).text, /Please check your order:[\s\S]*\(cash is not available\)/);
+
+    // Told once: a yes now places it, even if the model repeats the refused method.
+    modelTurns.push(turn('en', 'Placing it.', { paymentMethod: 'CASH', action: 'place_order' }));
+    await handleInbound({ phone: PHONE, text: 'ok yes' });
+    assert.equal(createdOrders.length, 1);
+    assert.equal(createdOrders[0].paymentMethod, 'KNET');
+  } finally {
+    Object.assign(settings, { paymentMethods: before.methods, onlinePayment: before.online });
+    if (before.online === undefined) delete settings.onlinePayment;
+    config.payment.provider = before.provider;
+  }
+});
+
 test('asking to pay cash where the restaurant only takes KNET: the review says cash is not available', async () => {
   // As live: payments through the website, which takes KNET and Apple Pay only.
   const before = { methods: settings.paymentMethods, online: settings.onlinePayment, provider: config.payment.provider };
@@ -593,14 +627,13 @@ test('asked for a branch location without a pin yet: its address and the restaur
 });
 
 test('a branch we have no link for gets a Google Maps search for its address', async () => {
-  branches = [{ ...JAHRA, id: 'b-sabah', nameEn: 'Sabah Al Ahmed', addressEn: 'Cooperative Society – B2' }];
+  branches = [{ ...JAHRA, id: 'b-new', nameEn: 'Salmiya', addressEn: 'Cooperative Society – B2' }, { ...JAHRA, id: 'b-sabah', nameEn: 'Sabah Al Ahmed', addressEn: 'Co-op B2' }];
   Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
-  modelTurns.push(turn('en', 'Here it is', { action: 'branch_location', locationBranch: 1 }));
-  await handleInbound({ phone: PHONE, text: 'Where is the Sabah Al Ahmed branch?' });
-  assert.match(
-    sentTexts(calls).at(-1).text,
-    /Sabah Al Ahmed: Cooperative Society – B2\nhttps:\/\/www\.google\.com\/maps\/search\/\?api=1&query=Cooperative%20Society%2C%20Sabah%20Al%20Ahmed%2C%20Kuwait/,
-  );
+  modelTurns.push(turn('en', 'Here it is', { action: 'branch_location', locationBranch: null }));
+  await handleInbound({ phone: PHONE, text: 'Where are your branches?' });
+  const reply = sentTexts(calls).at(-1).text;
+  assert.match(reply, /Salmiya: Cooperative Society – B2\nhttps:\/\/www\.google\.com\/maps\/search\/\?api=1&query=Cooperative%20Society%2C%20Salmiya%2C%20Kuwait/);
+  assert.match(reply, /Sabah Al Ahmed: Co-op B2\nhttps:\/\/maps\.app\.goo\.gl\/jAuHnMwqUrwntckB9$/);
 });
 
 test('a branch with a pin is sent as a WhatsApp location message', async () => {
