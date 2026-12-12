@@ -627,13 +627,17 @@ test('asked for a branch location without a pin yet: its address and the restaur
 });
 
 test('a branch we have no link for gets a Google Maps search for its address', async () => {
-  branches = [{ ...JAHRA, id: 'b-new', nameEn: 'Salmiya', addressEn: 'Cooperative Society – B2' }, { ...JAHRA, id: 'b-sabah', nameEn: 'Sabah Al Ahmed', addressEn: 'Co-op B2' }];
+  branches = [{ ...JAHRA, id: 'b-new', nameEn: 'Salmiya', addressEn: 'Cooperative Society – B2' }, { ...JAHRA, id: 'b-ardiya', nameEn: 'Al Ardiya', addressEn: 'Block 1' }, { ...JAHRA, id: 'b-sabah', nameEn: 'Sabah Al Ahmed', addressEn: 'Co-op B2' }];
   Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
   modelTurns.push(turn('en', 'Here it is', { action: 'branch_location', locationBranch: null }));
   await handleInbound({ phone: PHONE, text: 'Where are your branches?' });
   const reply = sentTexts(calls).at(-1).text;
   assert.match(reply, /Salmiya: Cooperative Society – B2\nhttps:\/\/www\.google\.com\/maps\/search\/\?api=1&query=Cooperative%20Society%2C%20Salmiya%2C%20Kuwait/);
-  assert.match(reply, /Sabah Al Ahmed: Co-op B2\nhttps:\/\/maps\.app\.goo\.gl\/jAuHnMwqUrwntckB9$/);
+  assert.match(reply, /Al Ardiya: Block 1\nhttps:\/\/maps\.app\.goo\.gl\/aEdBtXKmx4DEbPmm9$/);
+  // Sabah Al Ahmed's Google page says "Permanently closed", so it goes as a pin and its link is never sent.
+  assert.doesNotMatch(reply, /jAuHnMwqUrwntckB9/);
+  const pin = sentMessages(calls).find((m) => m.type === 'location');
+  assert.deepEqual(pin.body.location, { latitude: 28.7951374, longitude: 48.0570789, name: 'Sabah Al Ahmed', address: 'Co-op B2' });
 });
 
 test('a branch with a pin is sent as a WhatsApp location message', async () => {
