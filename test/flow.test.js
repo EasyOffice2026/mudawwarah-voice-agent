@@ -640,6 +640,33 @@ test('a branch we have no link for gets a Google Maps search for its address', a
   assert.deepEqual(pin.body.location, { latitude: 28.7951374, longitude: 48.0570789, name: 'Sabah Al Ahmed', address: 'Co-op B2' });
 });
 
+test('BRANCH_LOCATIONS turns a branch into a map pin or replaces its link, without touching the others', async () => {
+  const { parseBranchLocations } = await import('../src/branchLocations.js');
+  const placePage = 'https://www.google.com/maps/place/B2/@28.7601,48.0102,17z/data=!3m1!4b1!4m6!3m5!1s0x3fce575f26aec6d3:0x7d6a201d97b91c94!8m2!3d28.7587312!4d48.0167921!16s%2Fg%2F11abc?entry=ttu&g_ep=EgoyMDI2';
+  assert.deepEqual(parseBranchLocations(`Sabah Al Ahmed = ${placePage} | al jahra=29.3356, 47.6442\nAl Ardiya=https://maps.app.goo.gl/new | broken | Nowhere=95.0,48.0`), {
+    pins: { 'sabah al ahmed': { lat: 28.7587312, lng: 48.0167921 }, 'al jahra': { lat: 29.3356, lng: 47.6442 } },
+    links: { 'al ardiya': 'https://maps.app.goo.gl/new' },
+  });
+
+  const SABAH = { ...JAHRA, id: 'b-sabah', nameEn: 'Sabah Al Ahmed', addressEn: 'Co-op B2' };
+  config.branchLocations = `Sabah Al Ahmed=${placePage} | Al Ardiya=https://maps.app.goo.gl/new`;
+  try {
+    branches = [JAHRA, { ...ARDIYA, addressEn: '5th Ring Road' }, SABAH];
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+    modelTurns.push(turn('en', 'Here they are', { action: 'branch_location', locationBranch: null }));
+    await handleInbound({ phone: PHONE, text: 'Where are your branches?' });
+    // The pin carries our own name and address: no Google page, so no label from somebody else's listing.
+    const pins = sentMessages(calls).filter((m) => m.type === 'location');
+    assert.deepEqual(pins.map((p) => p.body.location), [{ latitude: 28.7587312, longitude: 48.0167921, name: 'Sabah Al Ahmed', address: 'Co-op B2' }]);
+    const reply = sentTexts(calls).at(-1).text;
+    assert.match(reply, /Al Jahra: Block 3, Street 10\nhttps:\/\/maps\.app\.goo\.gl\/eadptw3iVv1mGLN46/);
+    assert.match(reply, /Al Ardiya: 5th Ring Road\nhttps:\/\/maps\.app\.goo\.gl\/new$/);
+    assert.doesNotMatch(reply, /jAuHnMwqUrwntckB9|Sabah/);
+  } finally {
+    config.branchLocations = '';
+  }
+});
+
 test('a branch with a pin is sent as a WhatsApp location message', async () => {
   const { BRANCH_PINS } = await import('../src/branchLocations.js');
   BRANCH_PINS['al jahra'] = { lat: 29.33, lng: 47.66 };
