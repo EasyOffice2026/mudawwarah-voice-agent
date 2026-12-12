@@ -108,7 +108,7 @@ test('webhook rejects bad signatures, accepts good ones and ignores duplicates',
   // A first "hi" is greeted with the welcome and the main menu list — once, despite the duplicate delivery.
   const replies = sentMessages(calls).filter((m) => m.to === '96555');
   assert.deepEqual(replies.map((m) => m.type), ['interactive']);
-  assert.match(replies[0].text, /Welcome to Mudawwarah/);
+  assert.match(replies[0].text, /Welcome to Modawrah/);
   assert.equal(replies[0].body.interactive.type, 'list');
   assert.ok(wa.verifySignature(Buffer.from(body), sign(body)));
 });

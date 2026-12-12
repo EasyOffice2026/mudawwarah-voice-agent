@@ -109,7 +109,7 @@ const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
 const safeJson = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
 
 /** The page: server-rendered shell with the menu and the customer's current cart embedded as JSON. */
-export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, minimumOrder = 0, restaurantName = 'Mudawwarah' }) => {
+export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, minimumOrder = 0, restaurantName = 'Modawrah' }) => {
   const ar = lang === 'ar';
   const data = {
     lang: ar ? 'ar' : 'en',
