@@ -14,7 +14,7 @@ export const truncate = (value, max) => {
 
 const send = async (payload, options = {}) => {
   if (!isWhatsappConfigured()) {
-    console.warn('[whatsapp] not configured — message not delivered:', JSON.stringify(payload).slice(0, 200));
+    console.warn('[whatsapp] not configured — message not delivered');
     return { skipped: true };
   }
   const response = await fetch(`${graphBase()}/${config.whatsapp.phoneNumberId}/messages`, {
@@ -31,7 +31,8 @@ const send = async (payload, options = {}) => {
     throw error;
   }
   // A copy for the dashboard's support inbox (off unless set up).
-  support.noteSent(payload, body?.messages?.[0]?.id || null, options);
+  const messageId = body?.messages?.[0]?.id;
+  if (messageId) support.noteSent(payload, messageId, options);
   return body;
 };
 
@@ -218,15 +219,24 @@ export const uploadMedia = async (buffer, mimeType, filename = 'voice.ogg') => {
   return body.id;
 };
 
-/** Downloads inbound media (a customer's voice note) as `{ buffer, mimeType }`. */
+/** Downloads a voice note within the configured byte cap, or returns `{ tooLarge: true }`. */
 export const downloadMedia = async (mediaId) => {
   if (!isWhatsappConfigured() || !mediaId) return null;
   const meta = await fetch(`${graphBase()}/${mediaId}`, { headers: auth(), signal: within() });
   const info = await meta.json().catch(() => ({}));
   if (!meta.ok || !info.url) throw new Error(info?.error?.message || `WhatsApp media lookup failed with status ${meta.status}`);
+  const limit = config.limits.maxVoiceBytes;
+  if (Number(info.file_size) > limit) return { tooLarge: true };
   const file = await fetch(info.url, { headers: auth(), signal: within(60) });
   if (!file.ok) throw new Error(`WhatsApp media download failed with status ${file.status}`);
-  return { buffer: Buffer.from(await file.arrayBuffer()), mimeType: info.mime_type || 'audio/ogg' };
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of file.body || []) {
+    size += chunk.byteLength;
+    if (size > limit) return { tooLarge: true };
+    chunks.push(chunk);
+  }
+  return { buffer: Buffer.concat(chunks, size), mimeType: info.mime_type || 'audio/ogg' };
 };
 
 /**

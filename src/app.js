@@ -44,7 +44,15 @@ app.get('/ready', (_req, res) => {
   const webhook = { ready: false, signingSecret: Boolean(config.whatsapp.appSecret), verifyToken: Boolean(config.whatsapp.verifyToken), sendCredentials: isWhatsappConfigured() };
   webhook.ready = webhook.signingSecret && webhook.verifyToken && webhook.sendCredentials;
   const disk = storage.status();
-  const store = { ready: !disk.durable || disk.writable === true, durable: disk.durable, writable: disk.writable, error: disk.error };
+  // Kept in memory only, everything in flight (an order being sent, a payment being waited on, a queued message) is
+  // lost on a restart: that is not ready for customers, unless ALLOW_VOLATILE_STORAGE says it is a trial run.
+  const store = {
+    ready: disk.durable ? disk.writable === true : config.allowVolatileStorage,
+    durable: disk.durable,
+    volatile: !disk.durable,
+    writable: disk.writable,
+    error: disk.error || (disk.durable ? null : 'DATA_DIR is not set: conversations, checkouts, payments being waited on and queued messages are lost on a restart or deploy'),
+  };
   const orderStatus = workerState(orders.pollingState(), now);
   const uncertainOrders = workerState(reconcilingState(), now);
   const workers = {
@@ -240,6 +248,7 @@ app.post('/checkouts/:key/resolve', requireAdmin, async (req, res) => {
     const attempt = await resolveCheckout(req.params.key, { placed, orderId: String(req.body?.orderId || '') });
     return attempt ? res.json(attemptView(attempt)) : res.status(404).json({ error: 'no uncertain order with this key' });
   } catch (error) {
+    if (error.status === 409) return res.status(409).json({ error: 'the returned order could not be matched to this checkout' });
     return res.status(error.status === 404 ? 404 : 502).json({ error: error.status === 404 ? 'the website has no order with this id' : 'the website could not be reached' });
   }
 });

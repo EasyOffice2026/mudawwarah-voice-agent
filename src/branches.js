@@ -201,6 +201,22 @@ export const matchZone = (area, zones) => {
   return named.length === 1 ? named[0] : null;
 };
 
+/**
+ * Whether the customer's own words name this area exactly: its English or Arabic name as whole words ("I am in
+ * Sabah Al Salem"), or run together inside a longer word ("Salmiyah" holds "Salmiya"). A near spelling ("Salem" for
+ * Salam) does not count: the customer is asked to confirm such an area before its fee is said or an order is made.
+ */
+export const namesZoneExactly = (text, zone) => {
+  const said = ` ${areaWords(text).join(' ')} `;
+  const compact = normaliseArea(text.replace(/\s+/g, ''));
+  return [zone?.nameEn, zone?.nameAr].filter(Boolean).some((name) => {
+    const words = areaWords(name).join(' ');
+    if (words && said.includes(` ${words} `)) return true;
+    const whole = normaliseArea(name);
+    return whole.length >= 5 && compact.includes(whole);
+  });
+};
+
 export const zoneName = (zone, lang) => (lang === 'ar' && zone.nameAr ? zone.nameAr : zone.nameEn);
 
 /** Arabic name when it is real text; some branches were saved as "???????" and fall back to English. */

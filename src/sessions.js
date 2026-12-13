@@ -129,6 +129,7 @@ export const resetOrder = (session) => {
   session.pickupLocationId = null;
   session.location = null;
   session.review = null;
+  session.areaCheck = null;
   return save(session);
 };
 

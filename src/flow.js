@@ -10,15 +10,15 @@ import * as checkouts from './checkouts.js';
 import * as inbox from './inbox.js';
 import * as places from './places.js';
 import * as support from './support.js';
-import { isYes } from './consent.js';
+import { isYes, isNo } from './consent.js';
 import { mergeLines } from './menuCopies.js';
 import { t } from './copy.js';
 import { isCatalogEnabled, productListGroups, cartFromOrder } from './catalog.js';
-import { getBranches, getZones, fulfilmentDataDown, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName, zonesNamedIn } from './branches.js';
+import { getBranches, getZones, fulfilmentDataDown, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName, zonesNamedIn, namesZoneExactly } from './branches.js';
 import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js';
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
 import { branchPin, branchMapUrl } from './branchLocations.js';
-import { quote, findPromotion, deliveryFeeFor } from './pricing.js';
+import { quote, findPromotion, deliveryFeeFor, hasBlockFees, blockKey } from './pricing.js';
 import {
   RESPONSE_SCHEMA,
   money,
@@ -229,12 +229,19 @@ const chosenBranch = (session, branches) => (session.orderType === 'PICKUP' ? br
 const deliveryZone = (session, zones) =>
   session.orderType !== 'PICKUP' && zones.length && session.customer?.area ? matchZone(session.customer.area, zones) : null;
 
+/** The area waiting for the customer's yes, in their language. */
+const areaCheckName = (session) => (session.lang === 'ar' && session.areaCheck?.nameAr) || session.areaCheck?.nameEn || '';
+const areaButtons = (session) => [
+  { id: `area:yes:${session.areaCheck.zoneId}`, title: t(session.lang).areaYes },
+  { id: 'area:no', title: t(session.lang).areaNo },
+];
+
 /** Why the order cannot be placed yet, as a message for the customer, or null when it can. */
 const orderBlocker = (session, settings, catalogue, branches = [], zones = []) => {
   const copy = t(session.lang);
   // One order at a time: while the outcome of an earlier one is unknown, no other is put together for sending.
   if (checkouts.openFor(session.phone)) return copy.orderPendingCheck(contactText(settings.contactPhone, session.lang));
-  if (settings.isOpen === 'false') return copy.closed(settings.workingHours);
+  if (settings.isOpen === 'false' || (settings.deliveryEnabled === 'false' && settings.pickupEnabled !== 'true')) return copy.closed(settings.workingHours);
   if (!paymentChoices(settings).length) return copy.noPaymentNow;
   settlePaymentMethod(session, settings);
   settleOrderType(session, settings);
@@ -243,6 +250,8 @@ const orderBlocker = (session, settings, catalogue, branches = [], zones = []) =
   // an empty one. When it did not answer, nothing is assumed (no flat fee, no pickup without a branch).
   const down = fulfilmentDataDown();
   if ((session.orderType === 'PICKUP' && down.branches) || (session.orderType === 'DELIVERY' && down.zones) || (session.promoCode && promotionsDown)) return copy.cannotCheckNow;
+  // An area taken from a near spelling is confirmed by the customer before any fee or summary is built on it.
+  if (session.orderType !== 'PICKUP' && session.areaCheck) return copy.areaCheck(areaCheckName(session));
   // An area outside every zone gets a clear "not yet" (and the list), rather than "I still need an area".
   if (session.orderType === 'DELIVERY' && zones.length && session.customer?.area && !deliveryZone(session, zones)) {
     return copy.areaNotCovered(session.customer.area, zones.map((z) => zoneName(z, session.lang)));
@@ -251,7 +260,7 @@ const orderBlocker = (session, settings, catalogue, branches = [], zones = []) =
   // A pin and nothing else missing but its area (the map lookup is off, or the map's name is not one of ours).
   const pinNeeds = pinLeaves(session, missing);
   if (pinNeeds) return pinNeeds;
-  if (missing.length) return missingFieldsNote(session.lang, missing);
+  if (missing.length) return missingFieldsNote(session.lang, missing, Boolean(session.location));
   const branch = chosenBranch(session, branches);
   if (branch && !isBranchOpen(branch)) return copy.branchClosed(branchName(branch, session.lang), nextOpening(branch));
   // The zone's branch must be open; the order is not re-routed to another branch (client's choice).
@@ -333,6 +342,10 @@ export const reviewOrder = (session, settings, catalogue, branches = [], zones =
     session.promoCode = null;
   }
   const { terms, key, orderType, branch, zone, promotion, pricing } = orderTerms(session, settings, catalogue, branches, zones, promotions);
+  if (!Number.isFinite(pricing.total)) {
+    session.review = null;
+    return `${dropped}${copy.cannotCheckNow}`;
+  }
   if (reviewIsValid(session.review) && session.review.key === key) session.review.createdAt = Date.now();
   else session.review = { id: crypto.randomBytes(8).toString('hex'), key, terms, createdAt: Date.now(), shownSeq: null };
   const review = copy.reviewOrder({
@@ -430,6 +443,8 @@ const placeOrder = async (session, store, review, { terms, orderType, branch, zo
     // The language of the website's payment page.
     lang: session.lang === 'ar' ? 'ar' : 'en',
     channel: 'WHATSAPP',
+    // The total the customer agreed to: a website that checks it places nothing at any other price (PRICE_CHANGED).
+    expectedTotal: terms.total,
     items: session.cart.map((line) => ({ menuItemId: line.menuItemId, quantity: line.quantity, optionIds: line.optionIds })),
   };
   const attempt = checkouts.begin({
@@ -442,11 +457,10 @@ const placeOrder = async (session, store, review, { terms, orderType, branch, zo
       customer: { ...c },
       location: session.location || null,
       pickupBranch: branch ? branchName(branch, session.lang) : null,
-      // An order waiting on the website's payment page is hidden from the kitchen until it is paid.
-      heldUnpaid: session.paymentMethod === 'ONLINE' && payment.viaWebsite(),
       contact: String(settings.contactPhone || '').trim() || null,
     },
   });
+  if (!attempt) return t(session.lang).cannotCheckNow;
   // The yes is used up: a second tap on the same button finds no summary waiting.
   session.review = null;
   sessions.save(session);
@@ -474,6 +488,7 @@ const orderNotPlaced = async (session, store, attempt, error) => {
     return copy.orderUnsure(contactText(settings.contactPhone, session.lang));
   }
   checkouts.settle(attempt, 'REJECTED', { reason: String(error.message || '').slice(0, 300) });
+  if (kind === 'price_changed') return priceChanged(session, attempt, error);
   // The website refused the code (it ended a moment ago): the order goes back to the customer without it, to
   // confirm at the price they now see. It is never placed at a total they were not shown.
   const promoCode = attempt.payload.promoCode;
@@ -490,6 +505,28 @@ const orderNotPlaced = async (session, store, attempt, error) => {
 };
 
 /**
+ * The website placed nothing because its total differs from the one the customer agreed to. The order is priced
+ * again from fresh menu, fees and codes: when that gives the website's total, the customer gets the new summary and
+ * decides again. When it does not (this service and the website disagree on a price), showing it again would only
+ * be refused again, so the customer is told and the team is alerted instead.
+ */
+const priceChanged = async (session, attempt, error) => {
+  const copy = t(session.lang);
+  mdawra.clearCache();
+  const fresh = await loadOrderStore();
+  const text = reviewOrder(session, fresh.settings, fresh.catalogue, fresh.branches, fresh.zones, fresh.promotions);
+  const theirs = Number(error.details?.total);
+  const ours = session.review ? Number(session.review.terms.total) : null;
+  const same = (a, b) => Math.abs(a - b) <= 0.0005;
+  if (!session.review) return `${copy.reviewChanged}\n\n${text}`;
+  if (!same(ours, Number(attempt.terms.total)) && (!Number.isFinite(theirs) || same(ours, theirs))) return reviewReply(session, `${copy.reviewChanged}\n\n${text}`);
+  session.review = null;
+  console.error(`[flow] the website priced an order at ${theirs} and this service at ${ours}: not shown again`);
+  await orders.notifyKitchen(t('en').kitchenPriceDisagree(attempt.phone, attempt.terms.total, Number.isFinite(theirs) ? theirs : null));
+  return copy.priceNotConfirmed(contactText(fresh.settings.contactPhone, session.lang));
+};
+
+/**
  * The website made the order. Before the customer is told anything, the answer is checked against what they
  * agreed to: the total, and for an online payment a payment page that can be opened. An online order without one
  * stays unpaid and unannounced to the kitchen; it never turns into cash or card on delivery. Also used when an
@@ -500,7 +537,10 @@ const completeOrder = async (attempt, received) => {
   const { terms, context, phone, lang } = attempt;
   // The tracking answer (used when the team settles an attempt by hand) has no customer on it.
   const order = { customerName: attempt.payload.customerName, customerPhone: attempt.payload.customerPhone, paymentMethod: attempt.payload.paymentMethod, address: attempt.payload.address, notes: attempt.payload.notes, ...received };
-  checkouts.settle(attempt, 'PLACED', { orderId: order.id, orderNumber: order.orderNumber });
+  const total = Number(order.total);
+  const mismatch = Math.abs(total - Number(terms.total)) > 0.0005;
+  const reason = mismatch ? `Mdawra returned ${money(total)} for a reviewed total of ${money(terms.total)}. Staff review required.` : null;
+  checkouts.settle(attempt, 'PLACED', { orderId: order.id, orderNumber: order.orderNumber, reason });
   const session = sessions.get(phone);
   session.lastOrderId = order.id;
   session.lastOrderNumber = order.orderNumber;
@@ -508,14 +548,12 @@ const completeOrder = async (attempt, received) => {
   const kitchenText = orders.orderSummaryForKitchen(order, context.customer || {}, context.location);
   const pickupBranch = context.pickupBranch || null;
   const contact = contactText(context.contact, lang);
-  const total = Number(order.total);
-  const notes = [];
-  if (Math.abs(total - Number(terms.total)) > 0.0005) {
-    // The website priced the order differently from the summary. It cannot be undone from here, so the customer
-    // is told the real amount at once and the team is alerted.
+  if (mismatch) {
+    // Mdawra already created the order. Leave it for staff to review before asking for payment or preparation.
     console.error(`[flow] order ${order.orderNumber}: the website's total ${total} differs from the summary's ${terms.total}`);
-    notes.push(copy.totalChanged(terms.total, total));
     await orders.notifyKitchen(t('en').kitchenTotalMismatch(order.orderNumber, terms.total, total));
+    sessions.resetOrder(session);
+    return copy.totalChanged(order.orderNumber, terms.total, total, contact);
   }
   let reply;
   if (terms.paymentMethod !== 'ONLINE') {
@@ -554,7 +592,7 @@ const completeOrder = async (attempt, received) => {
     reply = link ? copy.payNow(order.orderNumber, total, usableUrl(link.url), items) : copy.payLinkLater(order.orderNumber);
   }
   sessions.resetOrder(session);
-  return [reply, ...notes].join('\n\n');
+  return reply;
 };
 
 /** The order's lines as the kitchen recorded them, so the customer sees exactly what was ordered. */
@@ -901,6 +939,9 @@ export const runAgent = async (session, text) => {
   // This message is a map pin (see processInbound): what the pin filled in counts as newly given below.
   const pinArrived = session.pinArrived || null;
   session.pinArrived = null;
+  // The customer has just said yes to the area asked about (see processInbound): its fee is said now.
+  const areaConfirmed = Boolean(session.areaConfirmed);
+  session.areaConfirmed = false;
   if (!isOpenAiConfigured()) return copy.aiUnavailable;
   const { categories, settings, branches, zones, promotions } = await loadStore();
   const catalogue = buildCatalogue(categories);
@@ -978,7 +1019,8 @@ export const runAgent = async (session, text) => {
   if (!ownLang && (result.lang === 'ar' || result.lang === 'en')) session.lang = result.lang;
   const before = orderSnapshot(session);
   const cartBefore = JSON.stringify(session.cart || []);
-  const areaBefore = pinArrived ? pinArrived.areaBefore : session.customer?.area || null;
+  const areaBefore = pinArrived ? pinArrived.areaBefore : areaConfirmed ? null : session.customer?.area || null;
+  const blockBefore = blockKey(session.customer?.block);
   // A summary was on the table (shown, or "Change something" was tapped under it): an edit now is an edit to a
   // reviewed order, and the customer gets the new summary without asking for it again.
   if (!session.cart?.length) session.changing = false;
@@ -991,6 +1033,23 @@ export const runAgent = async (session, text) => {
   applyCustomerDetails(session, result, { onlinePayment, allowed: paymentChoices(settings) });
   applyBranchChoice(session, result, branches);
   settleOrderType(session, settings);
+  // The model writes the area under its name from our list. When the customer's own words (this message and the
+  // last few) do not name that area exactly ("Salem" taken as Salam), they are asked first, and nothing is quoted.
+  let areaAsk = null;
+  {
+    const areaNow = session.customer?.area || null;
+    if (areaNow !== areaBefore) session.areaCheck = null;
+    if (areaNow && areaNow !== areaBefore && !pinArrived && !areaConfirmed && session.orderType !== 'PICKUP' && zones.length) {
+      const zone = matchZone(areaNow, zones);
+      // The customer's own words only: the system's notes in brackets ("[Said the delivery area is not Salam …]")
+      // name areas the customer did not.
+      const said = [text, ...session.history.filter((h) => h.role === 'user').slice(-4).map((h) => h.content)].join('\n').replace(/\[[^\]]*\]/g, ' ');
+      if (zone && !namesZoneExactly(said, zone)) {
+        session.areaCheck = { zoneId: zone.id, nameEn: zone.nameEn, nameAr: zone.nameAr || null };
+        areaAsk = t(session.lang).areaCheck(areaCheckName(session));
+      }
+    }
+  }
   // A promo code is checked here against the codes running on the website, and the customer is told the result in
   // fixed words: the model never confirms or refuses a code itself. The word REMOVE takes the code off; an empty
   // answer means no code was mentioned (a model writes "" for "nothing" now and then), so it changes nothing.
@@ -1018,30 +1077,37 @@ export const runAgent = async (session, text) => {
   const completedDetails =
     result.action === 'none' &&
     session.cart.length > 0 &&
-    (JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]) !== detailsBefore || Boolean(pinArrived)) &&
+    (JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]) !== detailsBefore || Boolean(pinArrived) || areaConfirmed) &&
     !missingForOrder(session, settings, branches, zones).missing.length;
   // An order that was already reviewed and has now changed: the new summary with new buttons follows at once (or
   // what is missing for it). A customer added a drink after the summary and had to ask to finish a second time.
   const revised = reviewing && edited && result.action === 'none' && session.cart.length > 0 && !missingOptions.length;
   const action = completedDetails || revised ? 'place_order' : result.action;
   // Right after a pin, the model asked for block and street now and then: what the pin leaves is asked in fixed words.
-  const afterPin = pinArrived && action === 'none' && session.orderType !== 'PICKUP' ? pinLeaves(session, missingForOrder(session, settings, branches, zones).missing) : null;
+  let afterPin = null;
+  if (pinArrived && action === 'none' && session.orderType !== 'PICKUP') {
+    const { missing } = missingForOrder(session, settings, branches, zones);
+    afterPin = missing.includes('block') && config.pinReplacesAddress && hasBlockFees(deliveryZone(session, zones))
+      ? missingFieldsNote(session.lang, missing, true)
+      : pinLeaves(session, missing);
+  }
 
   // The model does not do sums for the customer: a sentence of its reply that states a subtotal or total is left
   // out, and the cart with its real subtotal follows from the system whenever the cart changed.
   const said = withoutTotals(result.reply);
   const lead = said.text || (session.cart.length ? '' : result.reply);
   const cartNote = session.cart.length && (cartChanged || said.removed) ? cartLine(session.cart, catalogue, session.lang) : null;
-  // The delivery area became known (or changed): its fee and minimum are said now, not first in the summary.
+  // Quote delivery when the area or its pricing block becomes known or changes.
   let areaNote = null;
   const areaNow = session.customer?.area || null;
-  if (areaNow && areaNow !== areaBefore && session.orderType !== 'PICKUP' && zones.length) {
-    const zone = matchZone(areaNow, zones);
-    if (zone) {
-      const byBlock = Array.isArray(zone.blockFees) && zone.blockFees.length > 0 && !session.customer.block;
-      const fee = byBlock ? null : deliveryFeeFor('DELIVERY', zone, settings, session.customer.block);
+  if (areaNow && !session.areaCheck && session.orderType !== 'PICKUP' && zones.length) {
+    const zone = deliveryZone(session, zones);
+    const block = blockKey(session.customer.block);
+    const byBlock = hasBlockFees(zone);
+    if (zone && (areaNow !== areaBefore || (byBlock && block && block !== blockBefore))) {
+      const fee = byBlock && !block ? null : deliveryFeeFor('DELIVERY', zone, settings, session.customer.block);
       const minimum = Number(zone.minimumOrder ?? settings.minimumOrder ?? 0);
-      if (fee === null || (Number.isFinite(fee) && Number.isFinite(minimum))) areaNote = t(session.lang).deliveryTerms(zoneName(zone, session.lang), fee, Number.isFinite(minimum) ? minimum : 0);
+      if ((fee === null || Number.isFinite(fee)) && Number.isFinite(minimum)) areaNote = t(session.lang).deliveryTerms(zoneName(zone, session.lang), fee, minimum);
     }
   }
 
@@ -1076,6 +1142,7 @@ export const runAgent = async (session, text) => {
   // Left out again below where the reply shows the cart or the summary anyway.
   if (cartNote) parts.push(cartNote);
   if (areaNote) parts.push(areaNote);
+  if (areaAsk) parts.push(areaAsk);
   const withoutNotes = () => {
     for (const note of [cartNote, areaNote]) if (note && parts.includes(note)) parts.splice(parts.indexOf(note), 1);
   };
@@ -1168,6 +1235,10 @@ export const runAgent = async (session, text) => {
     default:
       break;
   }
+  // The area question, once, with its Yes / No buttons when nothing else in the reply has buttons.
+  const asked = session.areaCheck ? t(session.lang).areaCheck(areaCheckName(session)) : null;
+  if (asked && parts.filter((p) => p === asked).length > 1) parts.splice(parts.lastIndexOf(asked), 1);
+  if (asked && parts.includes(asked) && !buttons && !list) buttons = areaButtons(session);
   const reply = parts.filter(Boolean).join('\n\n');
   // Remember what the customer actually saw, so the model does not build on a line that was replaced. What the
   // system said about a promo code or a sold-out item is kept with the model's own line, so it is not said twice.
@@ -1404,12 +1475,14 @@ const staffHolding = (session) => Boolean(session.staffUntil && session.staffUnt
 export const staffReply = ({ phone, text, author }) =>
   inTurn(phone, async () => {
     const sent = await wa.sendText(phone, text, { author });
+    const waMessageId = sent?.messages?.[0]?.id;
+    if (!waMessageId) throw new Error('WhatsApp did not acknowledge the staff reply');
     const session = sessions.get(phone);
     session.staffUntil = Date.now() + config.support.holdMinutes * 60_000;
     // The bot reads it when it answers again, so it does not contradict what staff said.
     sessions.remember(session, 'assistant', `[Staff, ${author}]: ${text}`);
     sessions.save(session);
-    return { ok: true, waMessageId: sent?.messages?.[0]?.id || null, botPausedUntil: new Date(session.staffUntil).toISOString() };
+    return { ok: true, waMessageId, botPausedUntil: new Date(session.staffUntil).toISOString() };
   });
 
 /** Hands the customer back to the bot (the inbox's "Hand back to the bot"). */
@@ -1497,9 +1570,7 @@ const RETRY_FIRST_MS = 60 * 1000;
  * - With MDAWRA_IDEMPOTENT_ORDERS=true the same request goes out again with the same idempotency key, which the
  *   website then answers with the first order rather than a second one. The customer gets the usual confirmation
  *   or payment link, or hears that it did not go through.
- * - Without it (the website today), sending again could make a second order, so nothing is sent. The attempt
- *   blocks the customer's next order until the team settles it (POST /checkouts/:key/resolve) or its hold ends
- *   (checkouts.holdMs); then the customer is told and can order again.
+ * - Without it, the attempt blocks another order until staff verify the outcome (POST /checkouts/:key/resolve).
  */
 export const reconcileOnce = async ({ now = Date.now() } = {}) => {
   for (const waiting of checkouts.uncertain()) {
@@ -1522,10 +1593,6 @@ export const reconcileOnce = async ({ now = Date.now() } = {}) => {
         await tellCustomer(attempt, await completeOrder(attempt, order));
         return;
       }
-      if (now - attempt.createdAt > checkouts.holdMs(attempt)) {
-        checkouts.settle(attempt, 'RELEASED', { reason: 'outcome still unknown when the hold ended' });
-        await tellCustomer(attempt, copy.orderStillUnknown);
-      }
     }).catch((error) => console.error('[checkout] could not settle an uncertain order', error.message));
   }
 };
@@ -1545,8 +1612,12 @@ export const resolveCheckout = (key, { placed, orderId } = {}) => {
       await tellCustomer(attempt, t(attempt.lang).orderDidNotGoThrough);
       return attempt;
     }
-    // Read from the website, so a mistyped id settles nothing.
+    // Read from the website, so a mistyped id settles nothing. An order that carries another checkout's reference
+    // (a website that records it) is someone else's: it settles nothing either, and the attempt stays open.
     const order = await mdawra.trackOrder(orderId);
+    if (!mdawra.isOrder(order) || String(order.id) !== String(orderId) || (order.clientReference && order.clientReference !== attempt.key)) {
+      throw Object.assign(new Error('the order the website returned does not belong to this checkout'), { status: 409 });
+    }
     await tellCustomer(attempt, await completeOrder(attempt, order));
     return attempt;
   });
@@ -1613,8 +1684,8 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     if (audioId && isOpenAiConfigured()) {
       try {
         const media = await wa.downloadMedia(audioId);
-        const { text: transcript } = await openai.transcribe(media.buffer, mimeType || media.mimeType);
-        if (transcript) support.record({ id: eventId ? `voice:${eventId}` : undefined, phone, kind: 'NOTE', body: `Voice note: ${transcript}` });
+        const transcript = media?.buffer ? (await openai.transcribe(media.buffer, mimeType || media.mimeType)).text : null;
+        if (media?.tooLarge || transcript) support.record({ id: eventId ? `voice:${eventId}` : undefined, phone, kind: 'NOTE', body: transcript ? `Voice note: ${transcript}` : '[Voice note exceeds the transcription size limit]' });
       } catch (error) {
         console.error('[flow] transcription for the inbox failed', error.message);
       }
@@ -1632,8 +1703,7 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     // The pin is part of the order: one sent after the summary means the summary is shown again before a yes.
     session.review = null;
     utterance = `[Shared a map location${location.label ? `: ${location.label}` : ''}]`;
-    // The pin is the address: the area and street are read from it where a map lookup is set up, and block,
-    // street and building are no longer asked for.
+    // When geocoding is configured, fill missing address fields from the pin.
     const areaBefore = session.customer?.area || null;
     utterance += await addressFromPin(session);
     session.pinArrived = { areaBefore };
@@ -1701,7 +1771,7 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     try {
       const media = await wa.downloadMedia(audioId);
       // A very long note costs transcription by the minute and is never an order: ask for a shorter one.
-      if (media?.buffer?.length > config.limits.maxVoiceBytes) return finish(session, copy().voiceTooLong, false);
+      if (media?.tooLarge) return finish(session, copy().voiceTooLong, false);
       const { text: transcript, language } = await openai.transcribe(media.buffer, mimeType || media.mimeType);
       if (!transcript) return finish(session, copy().unclearVoice, false);
       utterance = transcript;
@@ -1716,6 +1786,24 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   }
 
   if (!session.lang) session.lang = detectLang(utterance, 'en');
+
+  // The answer to "is your area X?": a tap on Yes / No, or a plain yes or no. Yes takes the area as written in our
+  // list; no clears it, and the agent asks again. Anything else goes on as usual and the question stays open.
+  if (session.areaCheck && !picked && !location) {
+    const check = session.areaCheck;
+    const yes = replyId === `area:yes:${check.zoneId}` || (!replyId && isYes(utterance));
+    const no = replyId === 'area:no' || (!replyId && isNo(utterance));
+    if (yes || no) {
+      session.areaCheck = null;
+      session.customer = { ...session.customer, area: yes ? check.nameEn : null };
+      session.areaConfirmed = yes;
+      session.review = null;
+      utterance = yes ? `[Confirmed the delivery area: ${check.nameEn}]` : `[Said the delivery area is not ${check.nameEn}. Ask which area they are in.]`;
+      replyId = null;
+    }
+  }
+  // A Yes / No under an area question that is no longer open: read as the words on the button.
+  if (/^area:/.test(replyId || '')) replyId = null;
 
   // A plain yes, typed or spoken, right after the summary places that order: decided here, never by the model.
   // After anything else was said in between, a yes goes to the agent, which can only bring the summary back.

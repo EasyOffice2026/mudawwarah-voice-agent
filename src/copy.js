@@ -99,6 +99,9 @@ const dictionary = {
     // What a pin leaves to ask: the area, the house or building number, or both.
     pinNeeds: (area, building) =>
       `Thanks, I have your location pin. ${area && building ? 'Which area is it in, and what is your house or building number?' : area ? 'Which area is it in? (for example Fintas or Salmiya)' : 'What is your house or building number?'}`,
+    areaCheck: (area) => `Just to check, is your area *${area}*?`,
+    areaYes: 'Yes',
+    areaNo: 'No, another area',
     // Said once, when the delivery area becomes known. fee null = the area charges by block and the block is not known yet.
     deliveryTerms: (area, fee, min) =>
       `Delivery to ${area}: ${fee === null ? 'the fee depends on your block, so I will show it once I have your block' : `fee ${money(fee)}`}${min > 0 ? `, minimum order ${money(min)}` : ''}.`,
@@ -183,11 +186,14 @@ const dictionary = {
     paymentPageDown: 'The payment page could not be opened just now, so the order was not placed and nothing was charged. Here is your order again, to confirm in a moment:',
     reviewChanged: 'Something in your order changed since the summary (a price, a fee or what is available), so it was not placed. Here is the order as it stands now:',
     reviewOutdated: 'That button belongs to an earlier summary. Here is your order as it stands now:',
-    totalChanged: (shown, real) => `Please note: the restaurant's system priced this order at ${money(real)}, not ${money(shown)} as in the summary. If that is not right for you, call us before paying.`,
+    totalChanged: (n, shown, real, contact) => `Order ${n} needs a price check. The restaurant's system returned ${money(real)}, while your summary showed ${money(shown)}. Please wait for the team to check it before paying or ordering again.${contact ? ` You can call us on ${contact}.` : ''}`,
+    priceNotConfirmed: (contact = null) =>
+      `The restaurant's system priced this order differently from your summary, so it was not placed and nothing was charged. Please try again in a few minutes.${contact ? ` You can also call us on ${contact}.` : ''}`,
+    kitchenPriceDisagree: (phone, shown, real) =>
+      `PRICE CHECK: the website refused a WhatsApp order from ${phone}: the bot's total was ${money(shown)}${real === null ? '' : `, the website's ${money(real)}`}. Nothing was placed. Please check the menu prices, delivery fees and promo codes.`,
     orderPendingCheck: (contact = null) =>
       `I am still checking whether your earlier order went through, so I cannot take another one yet. I will message you here as soon as I know.${contact ? ` You can also call us on ${contact}.` : ''}`,
     orderDidNotGoThrough: 'Your earlier order did not go through and nothing was charged. Your items are still in your cart: send "my order" to see it again.',
-    orderStillUnknown: 'I could not confirm your earlier order. If the restaurant has not contacted you about it, it did not go through. Your items are still in your cart: send "my order" to see it again.',
     kitchenUncertain: (name, phone, total) =>
       `CHECK NEEDED: the website did not answer when ${name || 'a customer'} (${phone}) placed a WhatsApp order of ${money(total)}. It may or may not be in the dashboard. The customer has no confirmation yet and cannot order again until this is settled.`,
     kitchenPaymentProblem: (n, phone) => `Order ${n} (${phone}): online payment was chosen but no payment page could be made. It is NOT paid. Please contact the customer.`,
@@ -290,6 +296,9 @@ const dictionary = {
     minimumOrder: (min) => `الحد الأدنى للطلب ${money(min)} — أضيف لك شي ثاني؟`,
     pinNeeds: (area, building) =>
       `مشكور، وصلني موقعك. ${area && building ? 'في أي منطقة، وشنو رقم البيت أو المبنى؟' : area ? 'في أي منطقة؟ (مثلاً الفنطاس أو السالمية)' : 'شنو رقم البيت أو المبنى؟'}`,
+    areaCheck: (area) => `للتأكيد، منطقتك *${area}*؟`,
+    areaYes: 'إي نعم',
+    areaNo: 'لا، منطقة ثانية',
     deliveryTerms: (area, fee, min) =>
       `التوصيل إلى ${area}: ${fee === null ? 'رسوم التوصيل على حسب القطعة، أبينها لك أول ما تعطيني القطعة' : `رسوم التوصيل ${money(fee)}`}${min > 0 ? `، والحد الأدنى للطلب ${money(min)}` : ''}.`,
     orderPlaced: (number, total, items) =>
@@ -368,11 +377,12 @@ const dictionary = {
     paymentPageDown: 'ما قدرنا نفتح صفحة الدفع الحين، فما تم تسجيل الطلب وما انخصم شي. هذا طلبك مرة ثانية، أكده بعد شوي:',
     reviewChanged: 'صار تغيير على طلبك من بعد الملخص (سعر أو رسوم أو صنف ما عاد متوفر)، فما تم تسجيله. هذا طلبك مثل ما هو الحين:',
     reviewOutdated: 'هالزر حق ملخص قديم. هذا طلبك مثل ما هو الحين:',
-    totalChanged: (shown, real) => `ملاحظة: نظام المطعم حسب الطلب ${money(real)}، مو ${money(shown)} مثل ما طلع في الملخص. إذا المبلغ مو مناسب لك، اتصل علينا قبل الدفع.`,
+    totalChanged: (n, shown, real, contact) => `طلبك ${n} يحتاج مراجعة السعر. نظام المطعم حسبه ${money(real)}، وفي ملخصك كان ${money(shown)}. انتظر الفريق يراجع السعر قبل لا تدفع أو تطلب مرة ثانية.${contact ? ` تقدر تتصل علينا على ${contact}.` : ''}`,
+    priceNotConfirmed: (contact = null) =>
+      `نظام المطعم حسب الطلب بسعر غير اللي في الملخص، فما تم تسجيله وما انخصم شي. جرّب مرة ثانية بعد شوي.${contact ? ` وتقدر تتصل علينا على ${contact}.` : ''}`,
     orderPendingCheck: (contact = null) =>
       `للحين أتأكد إذا طلبك الأول وصل، فما أقدر أسجل طلب ثاني الحين. برد عليك هنا أول ما أعرف.${contact ? ` وتقدر تتصل علينا على ${contact}.` : ''}`,
     orderDidNotGoThrough: 'طلبك الأول ما وصل وما انخصم شي. الأصناف باقية في سلتك: اكتب "طلبي" عشان تشوفه مرة ثانية.',
-    orderStillUnknown: 'ما قدرت أتأكد من طلبك الأول. إذا المطعم ما تواصل معك عنه، معناه ما وصل. الأصناف باقية في سلتك: اكتب "طلبي" عشان تشوفه مرة ثانية.',
     unpaidCancelled: (number) => `ما تم الدفع للطلب ${number}، فتم إلغاؤه وما انخصم شي. أرسل لي طلبك مرة ثانية متى ما تبي.`,
     noPaymentNow: 'ما نقدر نستلم الدفع عن طريق واتساب حالياً، فما أقدر أسجل الطلب هنا. تقدر تطلب من موقعنا، أو جرّب بعد شوي.',
     orderFailed: 'صار خطأ أثناء تسجيل الطلب. ما تم خصم شي — جرّب مرة ثانية بعد قليل.',

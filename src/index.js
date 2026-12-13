@@ -3,6 +3,7 @@ import { config, isWhatsappConfigured, isOpenAiConfigured } from './config.js';
 import * as orders from './orders.js';
 import { startReconciling, recover } from './flow.js';
 import { checkKey } from './openai.js';
+import * as support from './support.js';
 
 app.listen(config.port, async () => {
   console.log(`Mudawwarah voice agent listening on :${config.port} (tenant ${config.mdawra.tenant}, payment ${config.payment.provider})`);
@@ -21,6 +22,9 @@ app.listen(config.port, async () => {
       if (found.ordersToCheck || found.replayed || found.askedAgain) console.log(`[startup] picked up after the restart: ${found.ordersToCheck} order(s) to check, ${found.replayed} message(s) handled now, ${found.askedAgain} customer(s) asked to send again`);
     })
     .catch((error) => console.error('[startup] could not pick up after the restart', error.message));
+  // Copies for the dashboard's inbox that were still waiting when the service stopped.
+  const inboxCopies = support.resume();
+  if (inboxCopies) console.log(`[startup] ${inboxCopies} inbox copy(ies) from before the restart are being sent`);
   // A set but rejected key is said at start, not found later by a customer getting "assistant offline".
   const ai = await checkKey();
   if (isOpenAiConfigured() && !ai.ok) console.error(`[startup] OpenAI refuses the key, every customer will get "assistant offline": ${ai.error}`);

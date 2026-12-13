@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import { config } from './config.js';
 import { readJson, writeJson } from './storage.js';
 
 /**
@@ -11,7 +10,7 @@ import { readJson, writeJson } from './storage.js';
  * customer until its outcome is known (see `reconcileOnce` in flow.js and README, "Uncertain orders").
  *
  * States: SUBMITTING (the request is out) → PLACED | REJECTED (the website said no) | UNCERTAIN →
- * PLACED | REJECTED | RELEASED (given up after the hold, or settled by the team as not placed).
+ * PLACED | REJECTED | RELEASED (settled by the team as not placed).
  * With DATA_DIR the file survives a restart; a request that was out when the process stopped is UNCERTAIN.
  */
 
@@ -26,7 +25,7 @@ const persist = () => {
     if (!OPEN.includes(attempt.state) && Date.now() - (attempt.settledAt || attempt.createdAt) > KEEP_SETTLED_MS) attempts.delete(key);
   }
   // Written in one piece and renamed (storage.js), so a crash mid-write cannot leave half a file.
-  writeJson(NAME, Object.fromEntries(attempts));
+  return writeJson(NAME, Object.fromEntries(attempts));
 };
 
 /** Reads the saved attempts (at start, and in tests that stand in for a restart). */
@@ -61,7 +60,10 @@ export const begin = ({ phone, lang, reviewId, terms, payload, context }) => {
   const now = Date.now();
   const attempt = { key: crypto.randomUUID(), phone, lang: lang || 'en', reviewId, terms, payload, context, state: 'SUBMITTING', reason: null, orderId: null, orderNumber: null, tries: 1, createdAt: now, lastTriedAt: now, settledAt: null };
   attempts.set(attempt.key, attempt);
-  persist();
+  if (!persist()) {
+    attempts.delete(attempt.key);
+    return null;
+  }
   return attempt;
 };
 
@@ -84,19 +86,11 @@ export const markRetried = (attempt) => {
   return attempt;
 };
 
-/** PLACED, REJECTED or RELEASED: the outcome is known (or given up on), and the customer may order again. */
+/** PLACED, REJECTED or RELEASED: the outcome is known, and the customer may order again. */
 export const settle = (attempt, state, extra = {}) => {
   Object.assign(attempt, { state, settledAt: Date.now(), ...extra });
   persist();
   return attempt;
 };
-
-/**
- * How long an uncertain attempt blocks the customer's next order. Paid through the website's payment page, an
- * order that did go through is hidden from the kitchen and charges nothing until its link is paid, and the customer
- * never got that link: a second order cannot become a second delivery, so the hold is short. An order paid on
- * delivery goes straight to the kitchen, so there the hold is long, to leave time to check it by hand.
- */
-export const holdMs = (attempt) => (attempt.context?.heldUnpaid ? config.checkout.holdMinutes : config.checkout.holdOnDeliveryMinutes) * 60 * 1000;
 
 export const clearAll = () => attempts.clear();

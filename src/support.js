@@ -72,8 +72,9 @@ export const flush = () => {
   if (sending) return sending;
   sending = (async () => {
     load();
+    let batchSize = BATCH;
     while (isEnabled() && queue.length) {
-      const batch = queue.slice(0, BATCH);
+      const batch = queue.slice(0, batchSize);
       let response;
       try {
         response = await fetch(`${config.mdawra.apiUrl}/support/log`, {
@@ -85,9 +86,11 @@ export const flush = () => {
       } catch (error) {
         response = { ok: false, status: 0, error };
       }
-      // A batch the website refuses as malformed is never accepted however often it is sent: it is dropped (and
-      // logged) so the copies behind it are not held up. Anything else (no answer, a wrong key, an older website
-      // without the inbox) is tried again later.
+      // Isolate a malformed entry before discarding it, so unrelated messages still arrive.
+      if (response.status === 400 && batch.length > 1) {
+        batchSize = Math.ceil(batch.length / 2);
+        continue;
+      }
       if (!response.ok && response.status !== 400) {
         failures += 1;
         console.error('[support] the inbox copy did not reach the website:', response.error?.message || `status ${response.status}`);
@@ -96,6 +99,7 @@ export const flush = () => {
       }
       if (response.status === 400) console.error(`[support] the website refused ${batch.length} inbox copies as malformed; they are dropped`);
       failures = 0;
+      batchSize = BATCH;
       const done = new Set(batch.map((entry) => entry.id));
       queue = queue.filter((entry) => !done.has(entry.id));
       persist();
@@ -127,6 +131,17 @@ export const noteSent = (payload, waMessageId, { author = null } = {}) => {
   if (!isEnabled() || !payload?.to) return;
   if (config.kitchen.whatsappNumber && digits(payload.to) === digits(config.kitchen.whatsappNumber)) return;
   record({ id: waMessageId ? `wa:${waMessageId}` : undefined, phone: payload.to, direction: 'OUTBOUND', kind: 'MESSAGE', body: describeOutbound(payload), waMessageId, author });
+};
+
+/**
+ * Reads the queue back from DATA_DIR (at start, and in tests that stand in for a restart) and sends what is still
+ * waiting, so copies queued before a restart reach the inbox without waiting for the next message. Returns how many.
+ */
+export const resume = () => {
+  queue = null;
+  const waiting = load().length;
+  if (waiting) kick(0);
+  return waiting;
 };
 
 export const queued = () => [...load()];

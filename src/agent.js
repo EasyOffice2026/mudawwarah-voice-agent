@@ -7,6 +7,7 @@
 
 import { config } from './config.js';
 import { matchZone } from './branches.js';
+import { blockKey, hasBlockFees } from './pricing.js';
 import { wordsOf, sameWord, arabicForms } from './words.js';
 
 /**
@@ -251,11 +252,14 @@ export const missingForOrder = (session, settings, branches = [], zones = []) =>
     // Both are offered and the customer has not said: ask that first rather than assuming delivery.
     missing.push('orderType');
   } else if (orderType === 'DELIVERY') {
-    // A shared map pin is what the driver follows: with one, block and street are not needed. The area still is (it
-    // decides the branch and the fee), and so is the house or building number (the restaurant's choice).
+    // A pin replaces written directions, while the area, building and any block needed for pricing still matter.
     const needed = session.location && config.pinReplacesAddress ? ['area', 'building'] : ADDRESS_FIELDS;
     for (const field of needed) if (!session.customer?.[field]) missing.push(field);
-    if (zones.length && session.customer?.area && !matchZone(session.customer.area, zones)) missing.push('deliveryArea');
+    const zone = session.customer?.area ? matchZone(session.customer.area, zones) : null;
+    if (zones.length && session.customer?.area && !zone) missing.push('deliveryArea');
+    // The area was taken from a near spelling: the customer has not yet said it is the right one.
+    if (zone && session.areaCheck) missing.push('areaConfirm');
+    if (hasBlockFees(zone) && !blockKey(session.customer?.block) && !missing.includes('block')) missing.push('block');
   }
   if (orderType === 'PICKUP' && branches.length && !branches.some((b) => b.id === session.pickupLocationId)) missing.push('pickupBranch');
   if (!session.paymentMethod) missing.push('paymentMethod');
@@ -363,9 +367,9 @@ SELLING
 
 COMPLETING THE ORDER
 - When the customer is done, collect whatever is still missing, one or two questions at a time, and record it in "customer", "orderType" and "paymentMethod" (only what was said in this message; null otherwise).
-- ${pickup && delivery ? 'Delivery and pickup are both offered; ask which they prefer if unknown.' : pickup ? 'Pickup only: we do not deliver right now, so never ask for an address; say so kindly if they ask for delivery.' : 'Delivery only.'}${delivery ? (config.pinReplacesAddress ? ' Delivery needs the area and the house or building number, plus either a shared location pin or the block and street. When you ask for the address, say they can send their location pin instead of the block and street.' : ' Delivery needs area, block, street and building.') : ''}
+- ${pickup && delivery ? 'Delivery and pickup are both offered; ask which they prefer if unknown.' : pickup ? 'Pickup only: we do not deliver right now, so never ask for an address; say so kindly if they ask for delivery.' : 'Delivery only.'}${delivery ? (config.pinReplacesAddress ? ' Delivery needs the area and the house or building number, plus either a shared location pin or the block and street. When you ask for the address, say they can send their location pin instead of the block and street. If the fee depends on the block, ask for the block even with a pin.' : ' Delivery needs area, block, street and building.') : ''}
 - If "Still missing" lists "phone", the customer is writing from a number outside Kuwait: ask for a Kuwait mobile number (8 digits) the restaurant can call about the order, and put it in "customer.phone". Otherwise never ask for a phone number: we already have it.
-- Customers may share a WhatsApp location pin (it appears as "[Shared a map location …]"). Thank them; the pin goes to the driver. ${config.pinReplacesAddress ? 'With a pin never ask for block or street (record them only if the customer gives them anyway), but do ask for the house or building number if it is missing. Take the area from the pin\'s text or from a "[Looked up from the pin: …]" note when it names one of our areas, and ask only for what "Still missing" lists.' : 'Take area/block/street/building from the pin\'s address text when it contains them, and still ask for anything missing.'} ${paymentRule}
+- Customers may share a WhatsApp location pin (it appears as "[Shared a map location …]"). Thank them; the pin goes to the driver. ${config.pinReplacesAddress ? 'With a pin never ask for block or street unless "Still missing" lists the block for pricing. Ask for the house or building number if it is missing. Take the area from the pin\'s text or from a "[Looked up from the pin: …]" note when it names one of our areas, and ask only for what "Still missing" lists.' : 'Take area/block/street/building from the pin\'s address text when it contains them, and still ask for anything missing.'} ${paymentRule}
 - When everything is known and the customer wants to finish, set action "place_order". The system then shows the customer the exact order from CURRENT CART with the total and asks them to confirm, so do not list the items or prices yourself in that reply. When the customer confirms (yes, إي، تمام، أكد), set "place_order" again and the order is placed. Never claim an order is placed or paid yourself — the system confirms it with an order number and sends the payment link.
 - Once an order is placed the kitchen is notified automatically and the customer receives updates here when it is being prepared, ready, out for delivery and delivered; if asked, say so.
 - Actions: "show_cart" when they ask what is in the cart; "clear_cart" only when clearly asked; "order_status" when they ask where their order is or want to track it; "human" when they want to talk to a person or a staff member.
@@ -532,15 +536,15 @@ export const missingOptionsNote = (lang, missingOptions) =>
     .join('\n\n');
 
 const FIELD_LABELS = {
-  en: { items: 'something to order', orderType: 'delivery or pickup', name: 'your name', phone: 'a Kuwait mobile number (8 digits) we can call about the order', area: 'your area', block: 'block', street: 'street', building: 'building/house number', pickupBranch: 'which branch you will pick up from', deliveryArea: 'an area we deliver to', paymentMethod: 'how you want to pay' },
-  ar: { items: 'طلبك', orderType: 'توصيل ولا استلام من الفرع', name: 'اسمك', phone: 'رقم موبايل كويتي (8 أرقام) نتواصل معك عليه', area: 'المنطقة', block: 'القطعة', street: 'الشارع', building: 'رقم المنزل/البناية', pickupBranch: 'أي فرع تبي تستلم منه', deliveryArea: 'منطقة نوصل لها', paymentMethod: 'طريقة الدفع' },
+  en: { items: 'something to order', orderType: 'delivery or pickup', name: 'your name', phone: 'a Kuwait mobile number (8 digits) we can call about the order', area: 'your area', block: 'block', street: 'street', building: 'building/house number', pickupBranch: 'which branch you will pick up from', areaConfirm: 'a yes or no on the area name', deliveryArea: 'an area we deliver to', paymentMethod: 'how you want to pay' },
+  ar: { items: 'طلبك', orderType: 'توصيل ولا استلام من الفرع', name: 'اسمك', phone: 'رقم موبايل كويتي (8 أرقام) نتواصل معك عليه', area: 'المنطقة', block: 'القطعة', street: 'الشارع', building: 'رقم المنزل/البناية', pickupBranch: 'أي فرع تبي تستلم منه', areaConfirm: 'تأكيد اسم المنطقة', deliveryArea: 'منطقة نوصل لها', paymentMethod: 'طريقة الدفع' },
 };
 
-export const missingFieldsNote = (lang, missing) => {
+export const missingFieldsNote = (lang, missing, hasPin = false) => {
   const labels = FIELD_LABELS[lang === 'ar' ? 'ar' : 'en'];
   const list = missing.map((m) => labels[m] || m).join(lang === 'ar' ? '، ' : ', ');
   // The address can come as a pin instead of being typed.
-  const pin = config.pinReplacesAddress && missing.some((m) => ['block', 'street'].includes(m));
+  const pin = config.pinReplacesAddress && !hasPin && missing.some((m) => ['block', 'street'].includes(m));
   const hint = pin ? (lang === 'ar' ? ' وتقدر ترسل موقعك (اللوكيشن) بدل القطعة والشارع.' : ' You can also send your location pin instead of the block and street.') : '';
   return `${lang === 'ar' ? `قبل تأكيد الطلب أحتاج: ${list}.` : `Before I place the order I still need: ${list}.`}${hint}`;
 };
