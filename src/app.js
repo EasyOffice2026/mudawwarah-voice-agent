@@ -4,10 +4,11 @@ import { checkKey } from './openai.js';
 import * as wa from './whatsapp.js';
 import * as orders from './orders.js';
 import * as payment from './payment.js';
-import { handleInbound, resolveCheckout } from './flow.js';
+import { handleInbound, resolveCheckout, reconcilingState } from './flow.js';
 import * as checkouts from './checkouts.js';
 import * as inbox from './inbox.js';
 import * as notices from './notices.js';
+import * as storage from './storage.js';
 import * as mdawra from './mdawra.js';
 import * as sessions from './sessions.js';
 import { catalogFeedCsv } from './catalog.js';
@@ -16,9 +17,44 @@ import { isMenuPageEnabled, readMenuToken, submissionId, renderMenuPage, cartFro
 export const app = express();
 app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
-// For a keep-awake monitor and the host's health check: answers at once and calls nothing outside, so
-// pinging it every few minutes costs no OpenAI or Meta request. /health is the full check.
+// Liveness. For a keep-awake monitor and the host's health check: answers at once and calls nothing outside, so
+// pinging it every few minutes costs no OpenAI or Meta request. It says only "the process is up": the host
+// restarts the service when this fails, and a restart fixes none of the things /ready and /health report.
 app.get('/ping', (_req, res) => res.type('text').send('ok'));
+
+/** Whether a timed worker does its rounds: started, and a pass finished not long ago. */
+const workerState = (state, now) => {
+  const every = config.kitchen.pollSeconds * 1000;
+  let reason = null;
+  if (!(every > 0)) reason = 'switched off (ORDER_POLL_SECONDS is 0)';
+  else if (!state.running) reason = 'not started';
+  else if (now - (state.lastPassAt || state.startedAt) > Math.max(3 * every, 120_000)) reason = `no pass has finished since ${new Date(state.lastPassAt || state.startedAt).toISOString()}`;
+  return { ready: reason === null, reason, lastPassAt: state.lastPassAt ? new Date(state.lastPassAt).toISOString() : null, lastError: state.lastError };
+};
+
+// Readiness: can the service do its work right now? Three parts, each with its own answer, and 503 when any is not
+// ready. Calls nothing outside (OpenAI and the rest are /health's job), so it can be asked often.
+// - webhook: Meta's messages can be checked (signing secret), the address can be verified, replies can be sent.
+// - storage: what must outlive a restart can be written. `durable: false` (no DATA_DIR) is ready, but volatile.
+// - workers: order status updates and the settling of uncertain orders run on their timers.
+app.get('/ready', (_req, res) => {
+  const now = Date.now();
+  const webhook = { ready: false, signingSecret: Boolean(config.whatsapp.appSecret), verifyToken: Boolean(config.whatsapp.verifyToken), sendCredentials: isWhatsappConfigured() };
+  webhook.ready = webhook.signingSecret && webhook.verifyToken && webhook.sendCredentials;
+  const disk = storage.status();
+  const store = { ready: !disk.durable || disk.writable === true, durable: disk.durable, writable: disk.writable, error: disk.error };
+  const orderStatus = workerState(orders.pollingState(), now);
+  const uncertainOrders = workerState(reconcilingState(), now);
+  const workers = {
+    ready: orderStatus.ready && uncertainOrders.ready,
+    orderStatus,
+    uncertainOrders,
+    // What is waiting on them right now.
+    waiting: { trackedOrders: orders.pollingState().tracked, ordersToCheck: checkouts.uncertain().length, inboundMessages: inbox.waiting().length, notices: notices.queued().length, noticesGivenUp: notices.failed().length },
+  };
+  const ready = webhook.ready && store.ready && workers.ready;
+  res.status(ready ? 200 : 503).json({ ready, webhook, storage: store, workers });
+});
 
 // ok stays true while the server runs (a host restarting it would not fix a bad key); openai is whether OpenAI
 // really accepts the key, with its reason when not, since without it every customer gets "assistant offline".

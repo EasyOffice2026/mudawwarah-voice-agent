@@ -7,6 +7,7 @@
  * onto the menu and is still priced by Mdawra, never by the catalogue.
  */
 import { config } from './config.js';
+import { itemIndex } from './menuCopies.js';
 
 // WhatsApp limits for one product-list message.
 const MAX_ITEMS = 30;
@@ -45,7 +46,7 @@ export const productListGroups = (categories, lang = 'en') => {
 /** Maps a WhatsApp cart order onto cart lines; unknown or unavailable products are reported, not added. */
 export const cartFromOrder = (productItems, categories) => {
   // A hidden copy of a dish (menuCopies.js) orders the dish that is shown.
-  const byId = new Map(orderable(categories).flatMap((c) => c.items.flatMap((i) => [i.id, ...(i.alsoIds || [])].map((id) => [id, i]))));
+  const byId = itemIndex(orderable(categories));
   const lines = [];
   const unavailable = [];
   for (const product of productItems || []) {

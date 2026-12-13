@@ -18,6 +18,8 @@ export const config = {
   promoCodes: process.env.PROMO_CODES !== 'false',
   // Corrections to where the pickup branches are: "Branch name=lat,lng" or "Branch name=https://…", "|" between them.
   branchLocations: process.env.BRANCH_LOCATIONS || '',
+  // Menu items that are a second listing of another item: "copyId=dishId", "|" between them (see menuCopies.js).
+  menuAliases: process.env.MENU_ALIASES || '',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
   mdawra: {
     apiUrl: (process.env.MDAWRA_API_URL || 'http://localhost:4000/api').replace(/\/$/, ''),

@@ -291,3 +291,69 @@ test('a delivery report in the webhook is matched to the notice it is about, and
   const listed = await (await fetch(`${base}/notices`, { headers: { authorization: 'Bearer admin-secret' } })).json();
   assert.deepEqual(listed.map((n) => [n.kind, n.to, n.state, n.error]), [['status-delivered', '…1234', 'FAILED', '131047 Re-engagement message']]);
 });
+
+// ---- Liveness and readiness are two questions ----
+
+test('/ready reports the webhook, storage and the workers each on their own; /ping stays a plain "the process is up"', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { config } = await import('../src/config.js');
+  const flow = await import('../src/flow.js');
+  const ready = async () => {
+    const res = await fetch(`${base}/ready`);
+    return { status: res.status, ...(await res.json()) };
+  };
+  const before = calls.length;
+
+  // As the tests run: the timers are switched off, so the workers are not ready, and that alone makes it 503.
+  let state = await ready();
+  assert.equal(state.status, 503);
+  assert.equal(state.ready, false);
+  assert.deepEqual(state.webhook, { ready: true, signingSecret: true, verifyToken: true, sendCredentials: true });
+  assert.deepEqual(state.storage, { ready: true, durable: false, writable: null, error: null });
+  assert.equal(state.workers.ready, false);
+  assert.equal(state.workers.orderStatus.reason, 'switched off (ORDER_POLL_SECONDS is 0)');
+  assert.deepEqual(state.workers.waiting, { trackedOrders: 0, ordersToCheck: 0, inboundMessages: 0, notices: 0, noticesGivenUp: 0 });
+  assert.equal((await fetch(`${base}/ping`)).status, 200, 'not ready is not "down": the host must not restart it for this');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mudawwarah-ready-'));
+  config.kitchen.pollSeconds = 3600;
+  try {
+    // Switched on but not started yet.
+    assert.equal((await ready()).workers.orderStatus.reason, 'not started');
+    orders.startPolling();
+    flow.startReconciling();
+    state = await ready();
+    assert.deepEqual([state.status, state.ready, state.workers.ready, state.workers.orderStatus.reason, state.workers.uncertainOrders.reason], [200, true, true, null, null]);
+
+    // Each part fails on its own.
+    config.whatsapp.appSecret = '';
+    state = await ready();
+    assert.deepEqual([state.status, state.webhook.ready, state.webhook.signingSecret, state.storage.ready, state.workers.ready], [503, false, false, true, true]);
+    config.whatsapp.appSecret = 'app-secret';
+
+    config.dataDir = dir;
+    state = await ready();
+    assert.deepEqual([state.status, state.storage.ready, state.storage.durable, state.storage.writable], [200, true, true, true]);
+    fs.writeFileSync(path.join(dir, 'a-file'), '');
+    config.dataDir = path.join(dir, 'a-file', 'data');
+    state = await ready();
+    assert.deepEqual([state.status, state.storage.ready, state.storage.durable, state.storage.writable, state.webhook.ready, state.workers.ready], [503, false, true, false, true, true]);
+    assert.ok(state.storage.error);
+    config.dataDir = null;
+
+    // Something waiting shows up, without making the service "not ready".
+    orders.track({ order: { id: 'order-r', orderNumber: 'MD-R', status: 'PENDING', total: '1', orderType: 'PICKUP' }, phone: '96555', lang: 'en', paymentMethod: 'CASH' });
+    state = await ready();
+    assert.deepEqual([state.status, state.workers.waiting.trackedOrders], [200, 1]);
+  } finally {
+    orders.stopPolling();
+    flow.stopReconciling();
+    config.kitchen.pollSeconds = 0;
+    config.whatsapp.appSecret = 'app-secret';
+    config.dataDir = null;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  assert.equal(calls.length, before, 'asking costs no call to Meta, OpenAI or the website');
+});

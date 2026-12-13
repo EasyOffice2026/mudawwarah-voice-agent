@@ -13,6 +13,7 @@
 import crypto from 'crypto';
 import { config } from './config.js';
 import { optionGroups } from './agent.js';
+import { itemIndex } from './menuCopies.js';
 
 const LINK_HOURS = 24;
 
@@ -81,9 +82,11 @@ const lineKey = (line) => `${line.menuItemId}|${[...line.optionIds].sort().join(
  * chat asks for the choice.
  */
 export const cartFromPage = (items, categories) => {
-  const byId = new Map(orderable(categories).flatMap((c) => c.items.map((i) => [i.id, i])));
+  // A page opened before a copy was hidden may still send the copy's id: it is the dish that is shown now.
+  const byId = itemIndex(orderable(categories));
   const lines = [];
   const incomplete = [];
+  const taken = new Set();
   for (const entry of Array.isArray(items) ? items : []) {
     const item = byId.get(String(entry?.id));
     const quantity = Math.min(20, Math.round(Number(entry?.qty) || 0));
@@ -96,7 +99,13 @@ export const cartFromPage = (items, categories) => {
       if (!incomplete.some((l) => l.menuItemId === item.id)) incomplete.push({ menuItemId: item.id, quantity });
       continue;
     }
-    if (!lines.some((l) => lineKey(l) === lineKey(line))) lines.push(line);
+    // An exact repeat of an entry is not added twice. A hidden copy of a dish and the dish itself (an old copy of
+    // the page can hold both) are one line with both quantities.
+    const existing = lines.find((l) => lineKey(l) === lineKey(line));
+    const sentAs = `${lineKey(line)}|${String(entry.id)}`;
+    if (!existing) lines.push(line);
+    else if (!taken.has(sentAs)) existing.quantity = Math.min(20, existing.quantity + quantity);
+    taken.add(sentAs);
   }
   return { lines, incomplete };
 };

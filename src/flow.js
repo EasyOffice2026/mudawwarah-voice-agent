@@ -9,6 +9,7 @@ import * as payment from './payment.js';
 import * as checkouts from './checkouts.js';
 import * as inbox from './inbox.js';
 import { isYes } from './consent.js';
+import { mergeLines } from './menuCopies.js';
 import { t } from './copy.js';
 import { isCatalogEnabled, productListGroups, cartFromOrder } from './catalog.js';
 import { getBranches, getZones, fulfilmentDataDown, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName, zonesNamedIn } from './branches.js';
@@ -92,12 +93,21 @@ const hasRequiredOptions = (line, entry) =>
  * Takes out of the cart what can no longer be ordered: an item that left the menu or sold out since it was added,
  * and an option the item no longer has. True when anything went, so the customer is told and shown the order again
  * (the website would refuse the order, and the summary would have left the item out without a word).
+ *
+ * A line that holds a hidden copy of a dish (menuCopies.js) is not unavailable: it becomes the dish that is shown,
+ * and joins a line of that dish already in the cart. That says nothing to the customer, since nothing changed for them.
  */
+const entryFor = (catalogue, itemId) => catalogue.items.find((c) => c.item.id === itemId) || catalogue.items.find((c) => (c.item.alsoIds || []).includes(itemId)) || null;
 const dropUnavailable = (session, catalogue) => {
   let changed = false;
+  let renamed = false;
   const kept = [];
   for (const line of session.cart || []) {
-    const entry = catalogue.items.find((c) => c.item.id === line.menuItemId);
+    const entry = entryFor(catalogue, line.menuItemId);
+    if (entry && entry.item.id !== line.menuItemId) {
+      line.menuItemId = entry.item.id;
+      renamed = true;
+    }
     const optionIds = entry ? (line.optionIds || []).filter((id) => entry.options.some((o) => o.id === id)) : [];
     if (!entry || !hasRequiredOptions({ optionIds }, entry)) {
       changed = true;
@@ -109,8 +119,8 @@ const dropUnavailable = (session, catalogue) => {
     }
     kept.push(line);
   }
-  if (changed) {
-    session.cart = kept;
+  if (changed || renamed) {
+    session.cart = renamed ? mergeLines(kept) : kept;
     session.review = null;
   }
   return changed;
@@ -1376,20 +1386,35 @@ export const resolveCheckout = (key, { placed, orderId } = {}) => {
 
 let reconcileTimer = null;
 let reconciling = false;
+const reconcileWorker = { startedAt: null, lastPassAt: null, lastError: null };
 export const startReconciling = () => {
   if (reconcileTimer || config.kitchen.pollSeconds <= 0) return;
+  reconcileWorker.startedAt = Date.now();
   reconcileTimer = setInterval(() => {
     // A pass that is still running is not joined by a second one.
     if (reconciling) return;
     reconciling = true;
     reconcileOnce()
-      .catch((error) => console.error('[checkout] reconcile error', error.message))
+      .then(() => {
+        reconcileWorker.lastPassAt = Date.now();
+        reconcileWorker.lastError = null;
+      })
+      .catch((error) => {
+        reconcileWorker.lastError = error.message;
+        console.error('[checkout] reconcile error', error.message);
+      })
       .finally(() => {
         reconciling = false;
       });
   }, config.kitchen.pollSeconds * 1000);
   reconcileTimer.unref?.();
 };
+export const stopReconciling = () => {
+  clearInterval(reconcileTimer);
+  reconcileTimer = null;
+};
+/** For the readiness check: whether the worker that settles uncertain orders runs, and when it last finished a pass. */
+export const reconcilingState = () => ({ running: Boolean(reconcileTimer), busy: reconciling, ...reconcileWorker });
 
 const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType, location, unsupported, cartOrder, flowReply, pageCart, pageIncomplete = [] }) => {
   const session = sessions.get(phone, waName);
@@ -1504,7 +1529,7 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   const itemTap = /^item:(.+)$/.exec(replyId || '');
   if (itemTap) {
     const catalogue = buildCatalogue(await mdawra.getMenu());
-    const entry = catalogue.items.find((c) => c.item.id === itemTap[1]);
+    const entry = entryFor(catalogue, itemTap[1]);
     if (entry) {
       utterance = copy().wantItem(localName(entry.item, session.lang));
       tapPhotos = photosFor([entry.no], catalogue, session.lang);

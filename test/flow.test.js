@@ -2044,3 +2044,44 @@ test('settings the website did not really answer with, or a fee that is not a nu
   assert.equal(lastTo().text, 'Sorry, something went wrong on our side. Please send that again in a moment.');
   assert.equal(createdOrders.length, 0);
 });
+
+// ---- A hidden copy of a dish is that dish, wherever its id turns up in a chat ----
+
+test('a cart or a tap that still holds a hidden copy of a dish orders the dish that is shown, without a word about it', async () => {
+  // As the website has it: the cola once more, as its own item, in a featured row.
+  const withCopy = [{ id: 'cat-0', nameEn: 'Picks for you', items: [{ id: 'item-cola-pick', nameEn: 'Cola', nameAr: 'كولا', price: '0.500', options: [] }] }, ...menu];
+  const restore = onGet('/categories', () => new Response(JSON.stringify(withCopy), { status: 200 }));
+  try {
+    // Nothing says they are the same dish: both are on the menu the agent sells from.
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+    modelTurns.push(turn('en', 'Hello!'));
+    await handleInbound({ phone: PHONE, text: 'what do you have?' });
+    assert.equal(prompts[0].messages[0].content.match(/\] Cola/g).length, 2);
+
+    // The restaurant says the copy is the cola (MENU_ALIASES): it is shown once.
+    config.menuAliases = 'item-cola-pick=item-cola';
+    mdawra.clearCache();
+    modelTurns.push(turn('en', 'Hello again!'));
+    await handleInbound({ phone: PHONE, text: 'and now?' });
+    assert.equal(prompts[1].messages[0].content.match(/\] Cola/g).length, 1);
+
+    // A saved cart from before holds the copy and the cola: one line of three, and nothing "unavailable".
+    Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { cart: [{ menuItemId: 'item-cola-pick', quantity: 2, optionIds: [] }, { menuItemId: 'item-shawarma', quantity: 1, optionIds: ['opt-garlic'] }, { menuItemId: 'item-cola', quantity: 1, optionIds: [] }] });
+    await openReview();
+    const review = lastTo().text;
+    assert.match(review, /^Please check your order:\n1\. 3 × Cola — 1\.500 KWD\n2\. 1 × Chicken Shawarma \(Garlic\) — 1\.500 KWD\n/);
+    assert.doesNotMatch(review, /no longer available/);
+    await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+    assert.deepEqual(createdOrders[0].items, [{ menuItemId: 'item-cola', quantity: 3, optionIds: [] }, { menuItemId: 'item-shawarma', quantity: 1, optionIds: ['opt-garlic'] }]);
+
+    // A row tapped in an older list message carries the copy's id: it asks for the cola.
+    modelTurns.push(turn('en', 'Added a Cola.', { add: [{ item: 2, quantity: 1, options: [] }] }));
+    await handleInbound({ phone: PHONE, replyId: 'item:item-cola-pick', text: 'Cola' });
+    assert.match(prompts.at(-1).messages.at(-1).content, /Cola/);
+    assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-cola', quantity: 1, optionIds: [] }]);
+  } finally {
+    restore();
+    config.menuAliases = '';
+    mdawra.clearCache();
+  }
+});
