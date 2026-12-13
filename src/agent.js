@@ -165,6 +165,37 @@ export const describeCart = (cart, catalogue, lang = 'en') => {
 };
 
 /**
+ * The cart in one line with its subtotal, both worked out from the cart itself. This is what the customer is told
+ * after every change to the cart: the model's own sums were wrong now and then (1.300 for a cart of 1.100).
+ */
+export const cartLine = (cart, catalogue, lang = 'en') => {
+  const { lines, subtotal } = priceCart(cart, catalogue);
+  if (!lines.length) return null;
+  const name = (o) => (lang === 'ar' && o.nameAr ? o.nameAr : o.nameEn);
+  const items = lines.map((l) => `${l.line.quantity} × ${name(l.entry.item)}${l.options.length ? ` (${l.options.map(name).join(', ')})` : ''}`).join(lang === 'ar' ? '، ' : ', ');
+  return lang === 'ar' ? `بسلتك الحين: ${items}\nالمجموع: ${money(subtotal)}` : `In your cart now: ${items}\nSubtotal: ${money(subtotal)}`;
+};
+
+const TOTAL_WORD = /\b(?:sub-?total|total|sum)\b|مجموع|[إا]جمالي|الحساب|حسابك/i;
+const AMOUNT = /[\d٠-٩]|\b(?:dinars?|kwd|kd|fils)\b|دينار|دنانير|فلس/i;
+/**
+ * The model's reply without the sentences in which it states a subtotal or a total. It is told not to, and the
+ * system states the real amount; a sentence that still names one ("Your subtotal is 1.300 KWD.") never reaches
+ * the customer. Returns { text, removed }.
+ */
+export const withoutTotals = (reply) => {
+  const original = String(reply || '');
+  const sentences = original.split(/(?<=[.!?؟])\s+/);
+  const kept = sentences.filter((sentence) => !(TOTAL_WORD.test(sentence) && AMOUNT.test(sentence)));
+  return kept.length === sentences.length ? { text: original, removed: false } : { text: kept.join(' ').trim(), removed: true };
+};
+
+/** Whether a reply says we do not deliver somewhere. Only used to ask the model again; it decides nothing. */
+export const deniesDelivery = (reply) =>
+  /\b(?:do not|don['’]?t|cannot|can['’]?t|unable to|not able to|no longer)\s+(?:\w+\s+){0,2}deliver|\b(?:outside|not (?:in|within|part of|covered|among))\b.{0,30}\b(?:deliver|area|zone)|\bno delivery\b/i.test(String(reply || '')) ||
+  /(?:ما|لا|مو)\s+(?:نقدر\s+)?(?:نوصل|نوصّل|يوصل|نغطي)|خارج\s+(?:منطق|نطاق|مناطق)|ما\s+(?:عندنا|في|فيه|يوجد)\s+توصيل/.test(String(reply || ''));
+
+/**
  * How a customer may pay. `viaWebsite` is for a restaurant paid through its website's payment page: the website
  * refuses any method the restaurant has not switched on, so cash is offered only where the restaurant takes cash,
  * and with online payment on, a card means the payment page too (there is no card machine choice beside it).
@@ -257,7 +288,7 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
   const chosenBranch = branches.find((b) => b.id === session.pickupLocationId);
   const zone = zones.length && session.customer?.area ? matchZone(session.customer.area, zones) : null;
   const deliveryAreas = zones.length
-    ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch; areas are separated by ";" and written English / Arabic)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead; still add the items they asked for to the cart, so they do not have to repeat them. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones.\n- Action "delivery_areas" when they ask which areas we deliver to or for the list of areas: the system sends the whole list, so never name a few areas as examples and never say you are sending the list without this action. A question about ONE area you answer yourself from the list.\n${areasNamed.length ? `- The customer's latest message has the area name ${areasNamed.map((z) => `"${z.nameEn}"`).join(' and ')}, which is in the list above: if they ask whether we deliver there, or give it as their area, the answer is YES.\n` : ''}`
+    ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch; areas are separated by ";" and written English / Arabic)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead; still add the items they asked for to the cart, so they do not have to repeat them. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones. When the customer gives their area, the system states that area's delivery fee and minimum right after your reply, so do not state them yourself in that reply.\n- Action "delivery_areas" when they ask which areas we deliver to or for the list of areas: the system sends the whole list, so never name a few areas as examples and never say you are sending the list without this action. A question about ONE area you answer yourself from the list.\n${areasNamed.length ? `- The customer's latest message has the area name ${areasNamed.map((z) => `"${z.nameEn}"`).join(' and ')}, which is in the list above: if they ask whether we deliver there, or give it as their area, the answer is YES.\n` : ''}`
     : '';
   const payments = allowedPaymentMethods(settings, onlinePayment, viaWebsite);
   const paymentRule = !payments.length
@@ -306,7 +337,7 @@ SELLING
 - Sell only from the CATALOGUE below. If something is not on it, say so and offer the closest item.
 - Suggest at most one relevant extra per turn (a popular item, a drink or a side) when it fits naturally; never pushy, never repeat a declined suggestion. An extra is always another CATALOGUE item by name, never a sauce, topping or add-on that is not listed, and never a question the customer must answer before the item is added.
 - Add items with "add" only when the customer clearly asked for them. A question about an item (its price, what is in it) is not an order: after answering it, the item goes in "add" only once the customer says yes to it or orders it by name, never together with something else they order later. If an item has a REQUIRED option group the customer did not specify, do NOT add it — ask which option they want and list the choices briefly. Only ask about a REQUIRED group of that exact item; never ask about optional groups (add them only when the customer names them), and never take options from a neighbouring item or invent sizes, flavours or spice levels. An item with no REQUIRED line directly under its own number is added straight away. If they ask for an option the item does not have (e.g. a sauce), add the item and say in a few words that this option is not available for it. Quantities 1-20.
-- Use catalogue numbers and option codes; never state a price that is not in the catalogue. After adding, confirm what was added and the cart subtotal, then ask if they want anything else or to complete the order. Say it as done ("I added 2 Karak"), never "I can add" or "I will add": an item in "add" is in the cart at once.
+- Use catalogue numbers and option codes; never state a price that is not in the catalogue. After adding, say in a few words what was added, then ask if they want anything else or to complete the order. Never work out or state a subtotal, a total or any sum of prices yourself: whenever the cart changes, the system shows the cart and its subtotal right after your reply, and the order summary shows the total. If they ask what their total is, use "show_cart". Say it as done ("I added 2 Karak"), never "I can add" or "I will add": an item in "add" is in the cart at once.
 - "remove" takes cart line numbers from CURRENT CART.
 - You CAN show photos: put up to 3 catalogue numbers in "photos" when the customer asks to see items, asks for pictures, or asks what something looks like. The photos arrive with the item name and price, so keep your reply short. Never say you cannot show pictures.
 - Items in CURRENT CART are already added. Never put them in "add" again just to confirm them. Only when the customer changes how many they want, send the item with the new TOTAL quantity. To change the options of an item already in the cart, put its line in "remove" and "add" it again with the options they now want.

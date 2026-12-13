@@ -16,7 +16,7 @@ import { getBranches, getZones, fulfilmentDataDown, isBranchOpen, todaysHours, n
 import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js';
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
 import { branchPin, branchMapUrl } from './branchLocations.js';
-import { quote, findPromotion } from './pricing.js';
+import { quote, findPromotion, deliveryFeeFor } from './pricing.js';
 import {
   RESPONSE_SCHEMA,
   money,
@@ -33,6 +33,9 @@ import {
   kuwaitMobile,
   optionGroups,
   unaskedAdds,
+  cartLine,
+  withoutTotals,
+  deniesDelivery,
 } from './agent.js';
 
 const RESTAURANT_NAME = 'Modawrah';
@@ -856,7 +859,8 @@ export const runAgent = async (session, text) => {
 
   const recent = session.history.slice(-4);
   sessions.remember(session, 'user', text);
-  const system = systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones, promotions: config.promoCodes ? promotions : null, areasNamed: zonesNamedIn(text, zones) });
+  const areasNamed = zonesNamedIn(text, zones);
+  const system = systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones, promotions: config.promoCodes ? promotions : null, areasNamed });
   const ask = (extra = []) =>
     openai.completeJson({ system, messages: [...session.history.map((h) => ({ role: h.role, content: h.content })), ...extra], schema: RESPONSE_SCHEMA, schemaName: 'sales_turn' });
   let result;
@@ -892,8 +896,32 @@ export const runAgent = async (session, text) => {
     }
   }
 
+  // The customer named an area we deliver to and the answer says we do not (a live customer was refused Salmiya,
+  // which is on the list): the model is told so and answers again. Its second answer stands; when the area is
+  // taken, the system states its fee below either way.
+  if (areasNamed.length && settings.deliveryEnabled !== 'false' && deniesDelivery(result.reply)) {
+    const listed = areasNamed.map((z) => `"${z.nameEn}"`).join(' and ');
+    console.warn(`[flow] the model said we do not deliver to ${listed}, which is a delivery area; asking it again`);
+    try {
+      result = await ask([
+        {
+          role: 'system',
+          content: `Your answer says we do not deliver, but ${listed} is in DELIVERY AREAS: we DO deliver there. Answer the customer's latest message again, and record the area in "customer.area" if they gave it as theirs. Only if that area's branch is CLOSED now, say when it opens.`,
+        },
+      ]);
+    } catch (error) {
+      console.error('[flow] second completion failed, keeping the first answer', error.message);
+    }
+  }
+
   if (!ownLang && (result.lang === 'ar' || result.lang === 'en')) session.lang = result.lang;
   const before = orderSnapshot(session);
+  const cartBefore = JSON.stringify(session.cart || []);
+  const areaBefore = session.customer?.area || null;
+  // A summary was on the table (shown, or "Change something" was tapped under it): an edit now is an edit to a
+  // reviewed order, and the customer gets the new summary without asking for it again.
+  if (!session.cart?.length) session.changing = false;
+  const reviewing = Boolean(shownReview(session)) || Boolean(session.changing);
   const detailsBefore = JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]);
   const { cart, missingOptions } = applyCartChanges(session.cart, result, catalogue);
   session.cart = cart;
@@ -921,7 +949,9 @@ export const runAgent = async (session, text) => {
       promoNote = t(session.lang).promoAdded(promotion.code, (session.lang === 'ar' && promotion.titleAr) || promotion.titleEn || null);
     }
   }
-  if (orderSnapshot(session) !== before) session.review = null;
+  const edited = orderSnapshot(session) !== before;
+  if (edited) session.review = null;
+  const cartChanged = JSON.stringify(session.cart) !== cartBefore;
   // This message gave the last missing detail: show the summary with Confirm / Change rather than letting the
   // model ask for something it no longer needs (it asked pickup customers for an address).
   const completedDetails =
@@ -929,9 +959,30 @@ export const runAgent = async (session, text) => {
     session.cart.length > 0 &&
     JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]) !== detailsBefore &&
     !missingForOrder(session, settings, branches, zones).missing.length;
-  const action = completedDetails ? 'place_order' : result.action;
+  // An order that was already reviewed and has now changed: the new summary with new buttons follows at once (or
+  // what is missing for it). A customer added a drink after the summary and had to ask to finish a second time.
+  const revised = reviewing && edited && result.action === 'none' && session.cart.length > 0 && !missingOptions.length;
+  const action = completedDetails || revised ? 'place_order' : result.action;
 
-  const parts = [result.reply];
+  // The model does not do sums for the customer: a sentence of its reply that states a subtotal or total is left
+  // out, and the cart with its real subtotal follows from the system whenever the cart changed.
+  const said = withoutTotals(result.reply);
+  const lead = said.text || (session.cart.length ? '' : result.reply);
+  const cartNote = session.cart.length && (cartChanged || said.removed) ? cartLine(session.cart, catalogue, session.lang) : null;
+  // The delivery area became known (or changed): its fee and minimum are said now, not first in the summary.
+  let areaNote = null;
+  const areaNow = session.customer?.area || null;
+  if (areaNow && areaNow !== areaBefore && session.orderType !== 'PICKUP' && zones.length) {
+    const zone = matchZone(areaNow, zones);
+    if (zone) {
+      const byBlock = Array.isArray(zone.blockFees) && zone.blockFees.length > 0 && !session.customer.block;
+      const fee = byBlock ? null : deliveryFeeFor('DELIVERY', zone, settings, session.customer.block);
+      const minimum = Number(zone.minimumOrder ?? settings.minimumOrder ?? 0);
+      if (fee === null || (Number.isFinite(fee) && Number.isFinite(minimum))) areaNote = t(session.lang).deliveryTerms(zoneName(zone, session.lang), fee, Number.isFinite(minimum) ? minimum : 0);
+    }
+  }
+
+  const parts = [lead];
   let buttons = null;
   let list = null;
   let productLists = null;
@@ -959,6 +1010,12 @@ export const runAgent = async (session, text) => {
   if (missingOptions.length) parts.push(missingOptionsNote(session.lang, missingOptions));
   if (promoNote) parts.push(promoNote);
   if (notAddedNote) parts.push(notAddedNote);
+  // Left out again below where the reply shows the cart or the summary anyway.
+  if (cartNote) parts.push(cartNote);
+  if (areaNote) parts.push(areaNote);
+  const withoutNotes = () => {
+    for (const note of [cartNote, areaNote]) if (note && parts.includes(note)) parts.splice(parts.indexOf(note), 1);
+  };
   switch (action) {
     case 'show_menu':
       list = mainMenu(session.lang).list;
@@ -1006,11 +1063,16 @@ export const runAgent = async (session, text) => {
     case 'show_cart':
       // Only the real cart: the model's own line listed the items a second time.
       parts[0] = session.cart.length ? t(session.lang).cartIntro : t(session.lang).cartEmpty;
+      if (cartNote) parts.splice(parts.indexOf(cartNote), 1);
       if (session.cart.length) parts.push(describeCart(session.cart, catalogue, session.lang));
       break;
     case 'clear_cart':
+      // One fixed line: the model's own "I cleared your cart" came on top of it.
       session.cart = [];
       session.review = null;
+      session.changing = false;
+      parts[0] = null;
+      withoutNotes();
       parts.push(t(session.lang).cartCleared);
       break;
     case 'order_status':
@@ -1029,7 +1091,16 @@ export const runAgent = async (session, text) => {
       // Only the system speaks here: the model's line ("placing it now!", "what is your address?") could
       // contradict the real outcome — a summary, a missing detail, a closed branch or the minimum order.
       parts[0] = null;
-      attach(reviewReply(session, reviewOrder(session, settings, catalogue, branches, zones, promotions)));
+      {
+        const summary = reviewOrder(session, settings, catalogue, branches, zones, promotions);
+        // The summary lists the cart, the fee and the total itself. When something still stops the order, the
+        // changed cart stays in the reply, above what is missing.
+        if (session.review) {
+          withoutNotes();
+          session.changing = false;
+        }
+        attach(reviewReply(session, summary));
+      }
       break;
     default:
       break;
@@ -1037,7 +1108,7 @@ export const runAgent = async (session, text) => {
   const reply = parts.filter(Boolean).join('\n\n');
   // Remember what the customer actually saw, so the model does not build on a line that was replaced. What the
   // system said about a promo code or a sold-out item is kept with the model's own line, so it is not said twice.
-  sessions.remember(session, 'assistant', parts[0] === result.reply ? [result.reply, droppedNote, promoNote, notAddedNote].filter(Boolean).join('\n\n') : reply);
+  sessions.remember(session, 'assistant', parts[0] === lead ? [lead, droppedNote, promoNote, notAddedNote, parts.includes(cartNote) ? cartNote : null].filter(Boolean).join('\n\n') || reply : reply);
   sessions.save(session);
   return { text: reply, buttons, list, productLists, catalogMessage, flow, cta, menuText, locations, reviewId, photos: photosFor(result.photos, catalogue, session.lang) };
 };
@@ -1065,6 +1136,8 @@ const handleOrderButton = async (session, replyId, title) => {
   if (what === 'change') {
     if (!mine && current) return summary(copy.reviewOutdated);
     session.review = null;
+    // What they change next brings the new summary by itself (see runAgent).
+    session.changing = Boolean(session.cart?.length);
     sessions.remember(session, 'user', title);
     sessions.remember(session, 'assistant', copy.whatToChange);
     return copy.whatToChange;
