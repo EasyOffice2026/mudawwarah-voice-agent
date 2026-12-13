@@ -10,6 +10,7 @@ import * as orders from '../src/orders.js';
 import * as notices from '../src/notices.js';
 import * as inbox from '../src/inbox.js';
 import * as mdawra from '../src/mdawra.js';
+import * as support from '../src/support.js';
 import { handleInbound, recover } from '../src/flow.js';
 
 /**
@@ -65,6 +66,23 @@ const quietly = async (run) => {
     console.error = realError;
   }
 };
+
+test('checkout never sends an order if its attempt cannot be written to disk', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession());
+  modelTurns.push(turn('Review it.', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'complete my order' });
+  const button = confirmId(PHONE);
+  const blocked = path.join(dir, 'checkouts.json.tmp');
+  fs.mkdirSync(blocked);
+  await quietly(() => handleInbound({ phone: PHONE, replyId: button, text: 'Confirm order' }));
+  assert.equal(orderPosts.length, 0);
+  assert.equal(checkouts.openFor(PHONE), null);
+  assert.match(textsTo(PHONE).at(-1), /I have not placed your order/);
+
+  fs.rmdirSync(blocked);
+  await handleInbound({ phone: PHONE, replyId: button, text: 'Confirm order' });
+  assert.equal(orderPosts.length, 1);
+});
 
 beforeEach(() => {
   config.dataDir = dir;
@@ -237,6 +255,57 @@ test('tracked orders and messages still to be sent come back after a restart', a
   assert.deepEqual(textsTo(PHONE), ['Order MD-1001 is being prepared.', 'Order MD-1001 is out for delivery 🛵']);
   restart();
   assert.equal(notices.get('status:order-1:OUT_FOR_DELIVERY').state, 'SENT');
+});
+
+test('an order waiting on the website\'s payment page is still waited on after a restart: paid later, the kitchen gets it then, once', async () => {
+  orders.track({ order: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', total: '4', orderType: 'DELIVERY' }, phone: PHONE, lang: 'en', paymentMethod: 'ONLINE', paymentUrl: 'https://pay.test/order-1', paidThroughWebsite: true, kitchenText: 'New WhatsApp order MD-1001\n2 × Chicken Shawarma' });
+  await orders.pollOnce();
+  assert.deepEqual(textsTo(KITCHEN), [], 'unpaid: the kitchen has not heard of it');
+
+  restart();
+  const entry = orders.get('order-1');
+  assert.deepEqual([entry.paid, entry.paidThroughWebsite, entry.paymentUrl], [false, true, 'https://pay.test/order-1']);
+  orderStatus = 'CONFIRMED';
+  await orders.pollOnce();
+  assert.deepEqual(textsTo(KITCHEN), ['New WhatsApp order MD-1001\n2 × Chicken Shawarma\nPAID online — start preparing.']);
+  assert.match(textsTo(PHONE).at(-1), /Payment received for order MD-1001/);
+
+  restart();
+  await orders.pollOnce();
+  await notices.deliverDue({ now: Date.now() + 60_000 });
+  assert.equal(textsTo(KITCHEN).length, 1, 'not announced again after a second restart');
+});
+
+test('copies for the dashboard inbox that were waiting when the service stopped are sent after the restart', async () => {
+  const before = config.support.key;
+  config.support.key = 'inbox-key';
+  const delivered = [];
+  let websiteUp = false;
+  const mocked = globalThis.fetch;
+  globalThis.fetch = (url, init) => {
+    if (!String(url).endsWith('/support/log')) return mocked(url, init);
+    if (!websiteUp) return Promise.reject(new TypeError('fetch failed'));
+    delivered.push(...JSON.parse(init.body).entries);
+    return Promise.resolve(new Response('{"accepted":1}', { status: 200, headers: { 'content-type': 'application/json' } }));
+  };
+  try {
+    support.clearAll();
+    support.record({ id: 'in:wamid.before-stop', phone: PHONE, body: 'hello, is anyone there?' });
+    await quietly(() => support.flush());
+    assert.equal(support.queued().length, 1, 'the website did not answer: still queued, and on disk');
+
+    support.clearAll();
+    websiteUp = true;
+    assert.equal(support.resume(), 1, 'read back from DATA_DIR at start');
+    for (let i = 0; i < 20 && !delivered.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    await support.flush();
+    assert.deepEqual(delivered.map((e) => [e.id, e.body]), [['in:wamid.before-stop', 'hello, is anyone there?']]);
+    assert.equal(support.queued().length, 0);
+  } finally {
+    globalThis.fetch = mocked;
+    config.support.key = before;
+    support.clearAll();
+  }
 });
 
 test('without a DATA_DIR nothing is on disk and nothing comes back: a restart starts empty', async () => {

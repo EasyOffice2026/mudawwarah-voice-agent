@@ -28,6 +28,9 @@ const request = async (path, init = {}, timeoutMs = TIMEOUT_MS) => {
     error.status = response.status;
     // Whether the website itself answered (its errors are JSON) or something in front of it did (a gateway page).
     error.fromWebsite = body !== null;
+    // The website's own reason, when it gives one in a form a program can read ({ details: { code } }).
+    error.code = body?.details?.code || null;
+    error.details = body?.details && typeof body.details === 'object' && !Array.isArray(body.details) ? body.details : null;
     throw error;
   }
   // "200" with a page that is not JSON (a host's "starting up" page) is an outage, not an answer.
@@ -131,8 +134,9 @@ export const getPromotions = () => cached('promotions', () => list('/promotions'
 
 /**
  * Places an order. The idempotency key travels as a header and as `clientReference`, the same on every try of the
- * same order. The website ignores both today (README, "What the website still needs"), so nothing here relies on
- * them: see `orderFailure` for what happens when the answer is not clear.
+ * same order, and the payload carries `expectedTotal`, the total the customer agreed to. A website that honours
+ * them (README, "What the website needs") answers a repeat with the first order and refuses a changed price with
+ * PRICE_CHANGED; one that does not ignores them, so nothing here relies on them: see `orderFailure`.
  */
 export const createOrder = (payload, { idempotencyKey } = {}) =>
   request(
@@ -146,6 +150,7 @@ export const isOrder = (body) => Boolean(body && typeof body === 'object' && bod
 
 /**
  * What a failed POST /orders means for the order:
+ * - 'price_changed': the website priced the order differently from the agreed total and placed nothing.
  * - 'rejected': the website said no (4xx): nothing was placed. A 408 is a timeout by another name, so not this.
  * - 'payment_page_down': the website made the order, could not open its payment page and cancelled it (its own 502).
  * - 'uncertain': anything else (no answer in time, a dropped connection, a gateway error, a 5xx, an answer that
@@ -153,6 +158,9 @@ export const isOrder = (body) => Boolean(body && typeof body === 'object' && bod
  */
 export const orderFailure = (error) => {
   const status = Number(error?.status);
+  if (status === 409 && error.code === 'PRICE_CHANGED') return 'price_changed';
+  // The same key is still being worked on, or was used for another checkout: an order may exist either way.
+  if (error?.code === 'IDEMPOTENCY_IN_PROGRESS' || error?.code === 'IDEMPOTENCY_KEY_REUSED') return 'uncertain';
   if (status === 502 && error.fromWebsite && /payment page could not be opened/i.test(error.message || '')) return 'payment_page_down';
   if (status >= 400 && status < 500 && status !== 408) return 'rejected';
   return 'uncertain';

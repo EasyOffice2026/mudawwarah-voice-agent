@@ -231,7 +231,7 @@ test('the website saying PAID in its answer is the proof that releases the order
   assert.match(toKitchen()[0].text, /New WhatsApp order MD-1001[\s\S]*PAID online — start preparing\./);
 });
 
-test('a total from the website that differs from the summary is told to the customer and the team at once', async () => {
+test('a mismatched total goes to staff review without sending a payment link or preparation notice', async () => {
   orderAnswer = (payload) => ({
     json: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', paymentStatus: 'PENDING', paymentUrl: PAY_PAGE, total: '4.500', orderType: payload.orderType, paymentMethod: payload.paymentMethod, customerName: payload.customerName, customerPhone: payload.customerPhone, address: payload.address, items: [] },
   });
@@ -245,8 +245,9 @@ test('a total from the website that differs from the summary is told to the cust
     console.error = realError;
   }
   const sent = toCustomer().at(-1).text;
-  assert.match(sent, /Order MD-1001 is reserved — total 4\.500 KWD/);
-  assert.match(sent, /priced this order at 4\.500 KWD, not 4\.000 KWD as in the summary/);
+  assert.match(sent, /Order MD-1001 needs a price check.*returned 4\.500 KWD, while your summary showed 4\.000 KWD/);
+  assert.ok(!sent.includes(PAY_PAGE));
+  assert.equal(orders.get('order-1'), null);
   assert.deepEqual(toKitchen().map((m) => m.text), ["Order MD-1001: the website's total is 4.500 KWD, the customer was shown 4.000 KWD. Please check before preparing."]);
 });
 

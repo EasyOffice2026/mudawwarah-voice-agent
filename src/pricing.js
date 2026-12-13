@@ -7,6 +7,8 @@
  */
 export const round3 = (value) => Number(Number(value).toFixed(3));
 
+export const hasBlockFees = (zone) => Array.isArray(zone?.blockFees) && zone.blockFees.length > 0;
+
 /**
  * A block as typed by a customer, reduced to what identifies it: "Block 2", "B2", "b-2", "02", "قطعة ٢" and "ق2"
  * are all block "2". Arabic digits count as digits; the word for block in front is dropped.

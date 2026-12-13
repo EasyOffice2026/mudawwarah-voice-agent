@@ -311,7 +311,9 @@ test('/ready reports the webhook, storage and the workers each on their own; /pi
   assert.equal(state.status, 503);
   assert.equal(state.ready, false);
   assert.deepEqual(state.webhook, { ready: true, signingSecret: true, verifyToken: true, sendCredentials: true });
-  assert.deepEqual(state.storage, { ready: true, durable: false, writable: null, error: null });
+  // Without DATA_DIR everything in flight is lost on a restart: said plainly, and not ready.
+  assert.deepEqual({ ...state.storage, error: undefined }, { ready: false, durable: false, volatile: true, writable: null, error: undefined });
+  assert.match(state.storage.error, /^DATA_DIR is not set: conversations, checkouts, payments being waited on and queued messages are lost/);
   assert.equal(state.workers.ready, false);
   assert.equal(state.workers.orderStatus.reason, 'switched off (ORDER_POLL_SECONDS is 0)');
   assert.deepEqual(state.workers.waiting, { trackedOrders: 0, ordersToCheck: 0, inboundMessages: 0, notices: 0, noticesGivenUp: 0, inboxCopies: 0 });
@@ -325,7 +327,11 @@ test('/ready reports the webhook, storage and the workers each on their own; /pi
     orders.startPolling();
     flow.startReconciling();
     state = await ready();
-    assert.deepEqual([state.status, state.ready, state.workers.ready, state.workers.orderStatus.reason, state.workers.uncertainOrders.reason], [200, true, true, null, null]);
+    assert.deepEqual([state.status, state.ready, state.storage.ready, state.workers.ready], [503, false, false, true], 'the workers run, but nothing would survive a restart');
+    // A trial run says so on purpose (ALLOW_VOLATILE_STORAGE=true): then it is ready, and still marked volatile.
+    config.allowVolatileStorage = true;
+    state = await ready();
+    assert.deepEqual([state.status, state.ready, state.storage.volatile, state.workers.ready, state.workers.orderStatus.reason, state.workers.uncertainOrders.reason], [200, true, true, true, null, null]);
 
     // Each part fails on its own.
     config.whatsapp.appSecret = '';
@@ -335,7 +341,7 @@ test('/ready reports the webhook, storage and the workers each on their own; /pi
 
     config.dataDir = dir;
     state = await ready();
-    assert.deepEqual([state.status, state.storage.ready, state.storage.durable, state.storage.writable], [200, true, true, true]);
+    assert.deepEqual([state.status, state.storage.ready, state.storage.durable, state.storage.volatile, state.storage.writable, state.storage.error], [200, true, true, false, true, null]);
     fs.writeFileSync(path.join(dir, 'a-file'), '');
     config.dataDir = path.join(dir, 'a-file', 'data');
     state = await ready();
@@ -353,6 +359,7 @@ test('/ready reports the webhook, storage and the workers each on their own; /pi
     config.kitchen.pollSeconds = 0;
     config.whatsapp.appSecret = 'app-secret';
     config.dataDir = null;
+    config.allowVolatileStorage = false;
     fs.rmSync(dir, { recursive: true, force: true });
   }
   assert.equal(calls.length, before, 'asking costs no call to Meta, OpenAI or the website');

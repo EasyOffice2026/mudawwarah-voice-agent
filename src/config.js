@@ -20,12 +20,14 @@ export const config = {
   branchLocations: process.env.BRANCH_LOCATIONS || '',
   // Menu items that are a second listing of another item: "copyId=dishId", "|" between them (see menuCopies.js).
   menuAliases: process.env.MENU_ALIASES || '',
-  // A shared map pin stands in for block, street and building (the driver follows the pin). false: they are
-  // asked for as well.
+  // A shared pin replaces the street and, where the fee allows it, the block. The house number stays required.
   pinReplacesAddress: process.env.PIN_REPLACES_ADDRESS !== 'false',
   // A server key for Google's Geocoding API: the area and street are then read from a shared pin (src/places.js).
   googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
+  // Without DATA_DIR, conversations, checkouts, payments being waited on and queued messages are lost on a restart:
+  // /ready says not ready, unless this is set for a local or test run where that does not matter.
+  allowVolatileStorage: process.env.ALLOW_VOLATILE_STORAGE === 'true',
   mdawra: {
     apiUrl: (process.env.MDAWRA_API_URL || 'http://localhost:4000/api').replace(/\/$/, ''),
     tenant: process.env.MDAWRA_TENANT || 'mdawra',
@@ -40,9 +42,6 @@ export const config = {
   checkout: {
     // How long an order summary can be confirmed; after that it is shown again with current prices.
     reviewTtlMinutes: Number(process.env.REVIEW_TTL_MINUTES || 30),
-    // How long an order whose outcome is unknown blocks the customer's next one (see checkouts.js, holdMs).
-    holdMinutes: Number(process.env.CHECKOUT_HOLD_MINUTES || 15),
-    holdOnDeliveryMinutes: Number(process.env.CHECKOUT_HOLD_ON_DELIVERY_MINUTES || 180),
   },
   inbound: {
     // After a restart, a message that was waiting is still answered if it is at most this old; an older one is

@@ -21,6 +21,7 @@ let calls;
 let modelCalls;
 let logAnswer;
 let sendAnswer;
+let transcriptions;
 
 before(async () => {
   realFetch = globalThis.fetch;
@@ -40,6 +41,7 @@ beforeEach(() => {
   orders.clearAll();
   support.clearAll();
   modelCalls = 0;
+  transcriptions = 0;
   logAnswer = () => ({ json: { ok: true } });
   sendAnswer = () => ({ json: { messages: [{ id: `wamid.out${calls.length}` }] } });
   calls = mockFetch({
@@ -47,8 +49,14 @@ beforeEach(() => {
     'GET /settings': () => ({ json: { ...settings, contactPhone: '+965 22008080' } }),
     'GET /pickup-locations': () => ({ json: [] }),
     'GET /zones': () => ({ json: [] }),
-    'POST /support/log': () => logAnswer(),
+    'POST /support/log': (_url, init) => logAnswer(JSON.parse(init.body).entries),
     'POST /12345/messages': () => sendAnswer(),
+    'GET /staff-voice': () => ({ json: { url: 'https://cdn.test/long.ogg', mime_type: 'audio/ogg' } }),
+    'GET https://cdn.test/long.ogg': () => ({ buffer: Buffer.alloc(16) }),
+    'POST /audio/transcriptions': () => {
+      transcriptions += 1;
+      return { json: { text: 'A transcribed message.' } };
+    },
     'POST /chat/completions': () => {
       modelCalls += 1;
       return { json: { choices: [{ message: { content: JSON.stringify({ lang: 'en', reply: 'Hello! What would you like?', add: [], remove: [], photos: [], customer: {}, orderType: null, paymentMethod: null, action: 'none' }) } }] } };
@@ -164,6 +172,38 @@ test('a staff answer from the inbox reaches the customer, and the bot keeps quie
   assert.equal(staff.direction, 'OUTBOUND');
   assert.equal(staff.body, 'Hi Ali, this is Mona from Modawrah. How can I help?');
   assert.ok(entries.some((e) => e.direction === 'INBOUND' && e.body === 'my order is late'));
+});
+
+test('one invalid inbox entry does not prevent the others from reaching the dashboard', async () => {
+  const accepted = [];
+  logAnswer = (entries) => {
+    if (entries.some(({ body }) => body === 'invalid')) return { status: 400 };
+    accepted.push(...entries.map(({ body }) => body));
+    return { json: { ok: true } };
+  };
+  for (const body of ['first', 'invalid', 'last']) support.record({ phone: PHONE, body });
+  assert.equal(await support.flush(), true);
+  assert.deepEqual(accepted, ['first', 'last']);
+});
+
+test('the bot remains active when WhatsApp returns no message ID for a staff reply', async () => {
+  sendAnswer = () => ({ json: {} });
+  assert.equal((await post('/support/reply', { phone: PHONE, text: 'Hi' })).status, 502);
+  assert.equal(sessions.peek(PHONE)?.staffUntil ?? null, null);
+});
+
+test('voice notes over the size limit are not transcribed during staff takeover', async () => {
+  const limit = config.limits.maxVoiceBytes;
+  config.limits.maxVoiceBytes = 8;
+  try {
+    sessions.get(PHONE).staffUntil = Date.now() + 60_000;
+    await handleInbound({ phone: PHONE, audioId: 'staff-voice' });
+    await support.flush();
+    assert.equal(transcriptions, 0);
+    assert.ok(logged().some(({ body }) => body === '[Voice note exceeds the transcription size limit]'));
+  } finally {
+    config.limits.maxVoiceBytes = limit;
+  }
 });
 
 test('WhatsApp refusing a staff answer (more than 24 hours since the customer wrote) comes back with its code', async () => {

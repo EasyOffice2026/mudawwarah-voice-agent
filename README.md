@@ -49,7 +49,7 @@ npm test
 | `KITCHEN_WHATSAPP_NUMBER` | Optional WhatsApp number that receives new orders, payment confirmations, complaints, "talk to our team" requests and feedback. `/health` shows `team: false` without it. Meta delivers these notices only while that number has written to the bot in the last 24 hours (send it any message once a day), until an approved message template is used. |
 | `BRANCH_LOCATIONS` | Corrects where a pickup branch is without a code change: `Branch=location`, several separated by `\|`. The branch is its id on the website or its order code there (`SAB`), which stay the same when the branch is renamed, or its English name, as before. `lat,lng` (whole numbers or decimals: `29,48` and `28.7587,48.0168` both work), or the long address of the branch's Google Maps page (its `!3d…!4d…` position is used), is sent as a WhatsApp map pin under the branch's own name; any other https link is sent as a link. Without an entry the built-in link for the branch is used, or a Google Maps search for its address. |
 | `MENU_ALIASES` | Says which menu items are a second listing of another item: `copyId=dishId`, several separated by `\|`. The ids are the items' ids on the website. Empty: the list in `src/menuCopies.js` is used (Super MIX, Khalia Cinnabon, Pepsi, TURKI). Set: it is used instead of that list, so include the pairs from it that still hold; `none` means no item is a copy of another. `npm run menu:aliases` lists the items that share a name and a price as candidates, with a warning where their photos differ; check each pair, because two different dishes can share both. Set the same value wherever `npm run catalog:sync` is run, so the catalogue matches. |
-| `PIN_REPLACES_ADDRESS` | A shared location pin stands in for block and street; the area and the house or building number are still asked for. `false`: the address is asked for as well. On by default. |
+| `PIN_REPLACES_ADDRESS` | A shared location pin replaces the street. The area and house or building number remain required, and so does the block if the delivery zone charges by block. `false` requires the full written address. On by default. |
 | `GOOGLE_MAPS_API_KEY` | Optional. A Google Maps server key with the Geocoding API switched on: the area and street are read from a shared pin. The website's Maps key is a browser key and does not work from a server. |
 | `PROMO_CODES` | `false` stops promo codes being taken on WhatsApp (default: on, using the website's running codes). |
 | `ORDER_POLL_SECONDS` | How often order status is checked (default 30). |
@@ -59,7 +59,7 @@ npm test
 | `SUPPORT_HOLD_MINUTES` | After a staff answer from the inbox the bot keeps quiet for that customer this long, or until handed back (default 30). Confirm / Change under an order summary still work meanwhile, and voice notes are still written out for staff. |
 | `ADMIN_TOKEN` | Protects `GET /feedback`, `GET /complaints`, `GET /checkouts`, `GET /notices` and `POST /checkouts/:key/resolve`. |
 | `REVIEW_TTL_MINUTES` | How long an order summary can be confirmed (default 30). |
-| `CHECKOUT_HOLD_MINUTES`, `CHECKOUT_HOLD_ON_DELIVERY_MINUTES` | How long an order the website did not answer blocks that customer's next order: 15 minutes when it would be paid on the website's payment page, 180 when it is paid on delivery. |
+| `ALLOW_VOLATILE_STORAGE` | `true` lets `/ready` say ready without a `DATA_DIR` (a local trial or a test). Leave it unset in production: there, no `DATA_DIR` means `/ready` answers 503 with `storage.volatile: true`. |
 | `MDAWRA_IDEMPOTENT_ORDERS` | `true` only after the website honours `Idempotency-Key` (it does not today): unanswered orders are then sent again with the same key. |
 | `MESSAGES_PER_HOUR`, `MAX_VOICE_KB` | Cost guards (defaults 60 and 1024). A number that sends more than 60 messages in an hour gets one "pausing" notice, and its further messages are dropped without any OpenAI call until the hour has room. A voice note over 1 MB (about eight minutes) is not transcribed; the customer is asked for a shorter one. Also set a monthly spend limit in the OpenAI dashboard: these guard one number, not the whole bill. |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_ORDER_FLOW_ID`, `WHATSAPP_ORDER_FLOW_MODE` | The WhatsApp order form (`npm run flow:sync`); `draft` mode until Meta allows publishing. |
@@ -68,32 +68,35 @@ npm test
 
 ## Orders the website did not answer
 
-Before an order is sent, the attempt is written to `DATA_DIR/checkouts.json` with its own key (a UUID), the order as it will be sent and the summary the customer agreed to. The key goes with the request as the `Idempotency-Key` header and as `clientReference` in the body.
+Before an order is sent, the attempt is written to `DATA_DIR/checkouts.json` with its own key (a UUID), the order as it will be sent and the summary the customer agreed to. The key goes with the request as the `Idempotency-Key` header and as `clientReference` in the body, and the agreed total as `expectedTotal`. If the attempt cannot be written, nothing is sent.
 
 | The website answers | What it means | What happens |
 | --- | --- | --- |
 | 201 with an order | Placed | The customer gets the confirmation or the payment link. |
 | 4xx with its own message | Not placed | The customer gets the message and can confirm again. |
+| 409 with `details.code` `PRICE_CHANGED` | Not placed: the website's total differs from the agreed one | The order is priced again from a fresh menu. If that gives the website's total, the new summary comes with new buttons and needs a new yes. If not (the two disagree on a price), the customer is told it was not placed and the team gets "PRICE CHECK"; no summary is shown that would only be refused again. |
+| 409 `IDEMPOTENCY_IN_PROGRESS`, 422 `IDEMPOTENCY_KEY_REUSED` | An order with this key exists or is being made | **Unknown**, as below. |
 | 502 "The payment page could not be opened" | Not placed (the website cancelled it) | The summary comes back with new buttons. |
 | No answer in time, a dropped connection, 5xx, a gateway page, a 2xx that is not an order | **Unknown** | The customer is told not to send it again. The team number gets "CHECK NEEDED" with the customer, the total and the key. No other order is sent for that customer while this one is open: the button, a typed yes and the agent all get "still checking". |
+| Order returned with a different total | **Staff review required** | The order may already be visible in Mdawra. The customer sees both amounts. The bot sends a staff alert instead of a payment link or preparation notice. The discrepancy is recorded in `GET /checkouts?all=true`. |
 
-An unknown order ends in one of three ways:
+An unknown order is resolved in one of two ways:
 
-1. **The team settles it** after looking in the dashboard: `GET /checkouts` lists the open ones; `POST /checkouts/<key>/resolve` with `{"placed": true, "orderId": "<id>"}` sends the customer the confirmation and starts the status messages, `{"placed": false}` tells the customer it did not go through. Both need `Authorization: Bearer <ADMIN_TOKEN>`.
+1. **The team settles it** after looking in the dashboard: `GET /checkouts` lists the open ones; `POST /checkouts/<key>/resolve` with `{"placed": true, "orderId": "<id>"}` sends the customer the confirmation and starts the status messages, `{"placed": false}` tells the customer it did not go through. Both need `Authorization: Bearer <ADMIN_TOKEN>`. The order is read from the website first: when the website answers with another order, or one that carries another checkout's `clientReference`, the answer is 409 and the attempt stays open.
 2. **The website is idempotent** (`MDAWRA_IDEMPOTENT_ORDERS=true`): the same request with the same key is sent again after 1, 2, 4 and 8 minutes until the website answers.
-3. **The hold runs out** (`CHECKOUT_HOLD_MINUTES`, `CHECKOUT_HOLD_ON_DELIVERY_MINUTES`): the customer is told the order could not be confirmed and may order again, which needs a new summary and a new yes.
 
-The website today has no idempotency key and no way to look an order up by a reference, so only 1 and 3 work. With 3 a duplicate is still possible if the first order did go through; the hold is long for orders paid on delivery (they go straight to the kitchen) and short for orders paid on the website's page (unpaid, they never reach the kitchen).
+Keep idempotent retry switched off until the website that is live implements it (see below). Staff resolve outstanding attempts through the dashboard check. An unresolved attempt continues to block another checkout for that customer until its outcome is verified.
 
 ### What the website needs for this to be certain
 
-These are changes to the website's backend (`POST /orders` and the tracking route), not to this service:
+These are changes to the website's backend (`POST /orders` and the tracking route), not to this service. The first three are written on the website's branch `feat/checkout-contract` (not live until it is merged and deployed):
 
-| Change | Why |
-| --- | --- |
-| Honour `Idempotency-Key` on `POST /orders`: a repeated key answers with the first order (same status and body, including `paymentUrl`) and creates nothing | An unanswered order can be sent again safely. Then set `MDAWRA_IDEMPOTENT_ORDERS=true`. |
-| Store `clientReference` on the order and add `GET /orders/by-reference/:clientReference` (authenticated for this service) | "Did my order go through?" gets a yes or no without sending anything. |
-| Accept `expectedTotal` (and reject with 409 and the new total when it differs) | The price check and the order become one step; today the summary is checked just before sending and the answer just after. |
+| Change | Why | Status |
+| --- | --- | --- |
+| Honour `Idempotency-Key` on `POST /orders` (or `clientReference` without the header): a repeat answers with the first order (201, header `Idempotent-Replayed: true`, the same body including `paymentUrl`) and creates nothing; requests at the same moment make one order (a unique index); the same key with another request is refused with 422 `IDEMPOTENCY_KEY_REUSED`; a repeat while the first is still opening its payment page gets 409 `IDEMPOTENCY_IN_PROGRESS` | An unanswered order can be sent again safely. Once it is live and checked, set `MDAWRA_IDEMPOTENT_ORDERS=true`. | Branch `feat/checkout-contract` |
+| Store `clientReference` on the order and show it on `GET /orders/track/:id` | A hand-settled order is checked to belong to this checkout. | Branch `feat/checkout-contract` |
+| Accept `expectedTotal` and refuse a different total with 409 `{ details: { code: "PRICE_CHANGED", total, subtotal, deliveryFee, … } }`, making nothing | The price check and the order are one step: an order that is made always has the agreed total. | Branch `feat/checkout-contract` |
+| `GET /orders/by-reference/:clientReference` (authenticated for this service) | "Did my order go through?" without sending the order again. Not needed once idempotent retry is on. | Not done |
 | Add `paymentStatus` and `paymentUrl` to `GET /orders/track/:id` | Payment is read directly (today "paid" is inferred from the order leaving PENDING), and a lost payment link can be sent again. |
 | Answer a payment-page failure with a code (`{"code": "PAYMENT_PAGE_UNAVAILABLE"}`) | Today the 502 is recognised by its wording. |
 
@@ -126,7 +129,7 @@ Three addresses say how the service is doing, and they answer different question
 | Address | Question | Use |
 | --- | --- | --- |
 | `/ping` | Is the process up? Answers `ok`, calls nothing. | The host's health check (`healthCheckPath`) and the keep-awake monitor. Nothing else belongs here: the host restarts the service when it fails, and a restart fixes none of what the other two report. |
-| `/ready` | Can it do its work right now? `webhook` (signing secret, verify token, sending credentials), `storage` (`durable`: is there a `DATA_DIR`; `writable`: can it be written) and `workers` (order status updates and the settling of uncertain orders, with what is waiting on them). 503 when any part is not ready. Calls nothing outside. | After a deploy, and for an alert. |
+| `/ready` | Can it do its work right now? `webhook` (signing secret, verify token, sending credentials), `storage` (`durable`: is there a `DATA_DIR`; `writable`: can it be written; `volatile`: everything is in memory only, with the reason in `error`. Volatile storage is **not ready**, because an order on its way, a payment being waited on or a queued message would be lost on a restart, unless `ALLOW_VOLATILE_STORAGE=true` says this is a trial run) and `workers` (order status updates and the settling of uncertain orders, with what is waiting on them). 503 when any part is not ready. Calls nothing outside. | After a deploy, and for an alert. |
 | `/health` | Do the outside services accept it? Asks OpenAI whether the key works. | After a deploy or a key change. |
 
 The service is one long-running process: it answers the webhook first and handles the message after, and it runs timers (order status, uncertain orders, notices to send again). It therefore needs a host that keeps a process running, as a **single instance**. A platform that runs each request as a short-lived function (Vercel's serverless functions) stops the work when the webhook has been answered, runs no timers and has no disk, so it cannot carry this service as it is. `render.yaml` asks for Node 20 (`engines` in `package.json`: 20 or newer), so nothing newer than Node 20 offers may be used in the code.

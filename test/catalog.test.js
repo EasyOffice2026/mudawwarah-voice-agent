@@ -232,7 +232,7 @@ function describe_withCatalogue() {
       'GET /zones': () => ({ json: [] }),
       'POST /orders': (_url, init) => {
         createdOrders.push(JSON.parse(init.body));
-        return { json: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', total: '5.000', orderType: 'DELIVERY', customerName: 'Sara', customerPhone: PHONE, items: [{ nameEn: 'Chicken Shawarma', quantity: 2 }, { nameEn: 'Cola', quantity: 4 }] } };
+        return { json: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', total: '6.000', orderType: 'DELIVERY', customerName: 'Sara', customerPhone: PHONE, items: [{ nameEn: 'Chicken Shawarma', quantity: 2 }, { nameEn: 'Cola', quantity: 4 }] } };
       },
       'POST /chat/completions': (_url, init) => {
         prompts.push(JSON.parse(init.body));
