@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { config, isWhatsappConfigured } from './config.js';
+import * as support from './support.js';
 
 const graphBase = () => `https://graph.facebook.com/${config.whatsapp.apiVersion}`;
 const auth = () => ({ Authorization: `Bearer ${config.whatsapp.token}` });
@@ -11,7 +12,7 @@ export const truncate = (value, max) => {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
 
-const send = async (payload) => {
+const send = async (payload, options = {}) => {
   if (!isWhatsappConfigured()) {
     console.warn('[whatsapp] not configured — message not delivered:', JSON.stringify(payload).slice(0, 200));
     return { skipped: true };
@@ -23,11 +24,19 @@ const send = async (payload) => {
     body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...payload }),
   });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body?.error?.message || `WhatsApp send failed with status ${response.status}`);
+  if (!response.ok) {
+    const error = new Error(body?.error?.message || `WhatsApp send failed with status ${response.status}`);
+    // Meta's error code, e.g. 131047: the customer last wrote more than 24 hours ago.
+    error.code = body?.error?.code ?? null;
+    throw error;
+  }
+  // A copy for the dashboard's support inbox (off unless set up).
+  support.noteSent(payload, body?.messages?.[0]?.id || null, options);
   return body;
 };
 
-export const sendText = (to, text) => send({ to, type: 'text', text: { body: truncate(text, 4096), preview_url: false } });
+/** `author`: a staff member answering from the dashboard's inbox (the inbox shows who wrote it). */
+export const sendText = (to, text, { author = null } = {}) => send({ to, type: 'text', text: { body: truncate(text, 4096), preview_url: false } }, { author });
 
 /** Up to 3 quick-reply buttons; titles are capped at 20 characters by WhatsApp. */
 export const sendButtons = (to, text, buttons) =>

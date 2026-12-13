@@ -200,32 +200,29 @@ test('a polling pass that is still running is not joined by a second one', async
   assert.equal(trackCalls, 2, 'a new pass runs once the first is over');
 });
 
-test('"Talk to our team": the customer is told what really happened to the alert', async () => {
+test('"Talk to our team": the customer is asked to call, and what happens to the team alert does not change that', async () => {
+  const callUs = `To talk to our team, please call the restaurant on ${CONTACT}. They will help you right away.`;
   Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
   await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
   assert.deepEqual(textsTo(KITCHEN), [`Customer ${PHONE} asked for a person: "Tapped "Talk to our team""`]);
-  assert.equal(textsTo(PHONE).at(-1), `I have passed this to the restaurant team; someone will get back to you here shortly. For anything urgent, call ${CONTACT}.`);
+  assert.equal(textsTo(PHONE).at(-1), callUs);
+  const told = textsTo(PHONE).length;
 
-  // Meta reports later that the alert never reached the team (nobody there wrote to the bot in the last 24 hours):
-  // the customer is not left waiting for an answer that will not come.
+  // Meta reports later that the alert never reached the team: the customer, who has the number to call, hears
+  // nothing more about it.
   const alert = notices.list().find((n) => n.audience === 'team');
   await quietly(async () => notices.onStatus({ id: alert.waId, status: 'failed', errors: [{ code: 131047, title: 'Re-engagement message' }] }));
   await notices.deliverDue();
-  assert.equal(textsTo(PHONE).at(-1), `I could not reach our team on WhatsApp just now. Please call us on ${CONTACT}.`);
+  assert.equal(textsTo(PHONE).length, told);
 
-  // WhatsApp refuses the alert outright: nothing is promised. The alert is still tried again for the team, and the
-  // customer, who already knows, hears nothing more about it.
+  // WhatsApp refuses the alert outright: the same answer, and the alert is still tried again for the team.
   refuse.add(KITCHEN);
   await quietly(() => handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' }));
-  assert.equal(textsTo(PHONE).at(-1), `I could not reach our team on WhatsApp just now. Please call us on ${CONTACT}.`);
-  const told = textsTo(PHONE).length;
+  assert.equal(textsTo(PHONE).at(-1), callUs);
   refuse.clear();
   await notices.deliverDue({ now: Date.now() + 31_000 });
   assert.equal(textsTo(KITCHEN).length, 2);
-  const retried = notices.list().find((n) => n.audience === 'team' && n.tries === 2);
-  await quietly(async () => notices.onStatus({ id: retried.waId, status: 'failed', errors: [{ code: 131047, title: 'Re-engagement message' }] }));
-  await notices.deliverDue();
-  assert.equal(textsTo(PHONE).length, told);
+  assert.equal(textsTo(PHONE).length, told + 1);
 });
 
 test('a complaint and "not received" promise a call back only when the team was alerted', async () => {

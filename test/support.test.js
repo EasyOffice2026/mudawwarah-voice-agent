@@ -1,0 +1,181 @@
+// The dashboard's support inbox: the bot copies every chat message, complaint and "talk to our team" request to
+// the website, and staff answer customers from the dashboard through POST /support/reply.
+import { test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+const { mockFetch, menu, settings, bodyOf } = await import('./helpers.js');
+const { app } = await import('../src/app.js');
+const { config } = await import('../src/config.js');
+const sessions = await import('../src/sessions.js');
+const orders = await import('../src/orders.js');
+const support = await import('../src/support.js');
+const { handleInbound } = await import('../src/flow.js');
+
+const PHONE = '96555123456';
+const KITCHEN = '96599990000';
+const KEY = 'inbox-key';
+
+let server;
+let base;
+let realFetch;
+let calls;
+let modelCalls;
+let logAnswer;
+let sendAnswer;
+
+before(async () => {
+  realFetch = globalThis.fetch;
+  await new Promise((resolve) => {
+    server = app.listen(0, resolve);
+  });
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => {
+  server.close();
+  config.support.key = '';
+});
+
+beforeEach(() => {
+  config.support.key = KEY;
+  sessions.clearAll();
+  orders.clearAll();
+  support.clearAll();
+  modelCalls = 0;
+  logAnswer = () => ({ json: { ok: true } });
+  sendAnswer = () => ({ json: { messages: [{ id: `wamid.out${calls.length}` }] } });
+  calls = mockFetch({
+    'GET /categories': () => ({ json: menu }),
+    'GET /settings': () => ({ json: { ...settings, contactPhone: '+965 22008080' } }),
+    'GET /pickup-locations': () => ({ json: [] }),
+    'GET /zones': () => ({ json: [] }),
+    'POST /support/log': () => logAnswer(),
+    'POST /12345/messages': () => sendAnswer(),
+    'POST /chat/completions': () => {
+      modelCalls += 1;
+      return { json: { choices: [{ message: { content: JSON.stringify({ lang: 'en', reply: 'Hello! What would you like?', add: [], remove: [], photos: [], customer: {}, orderType: null, paymentMethod: null, action: 'none' }) } }] } };
+    },
+  });
+  const mocked = globalThis.fetch;
+  globalThis.fetch = (url, init) => (String(url).startsWith(base) ? realFetch(url, init) : mocked(url, init));
+});
+
+const logged = () => calls.filter((c) => c.url.endsWith('/support/log')).flatMap((c) => bodyOf(c).entries);
+const sentTo = (phone) => calls.filter((c) => c.url.includes('/12345/messages')).map(bodyOf).filter((b) => b.to === phone);
+const post = (path, body, key = KEY) =>
+  fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'x-support-key': key } : {}) }, body: JSON.stringify(body) });
+
+test('off without SUPPORT_INBOX_KEY: nothing is copied and the reply routes do not exist', async () => {
+  config.support.key = '';
+  await handleInbound({ phone: PHONE, waName: 'Ali', text: 'hello there', eventId: 'wamid.in1' });
+  assert.deepEqual(support.queued(), []);
+  assert.equal((await post('/support/reply', { phone: PHONE, text: 'Hi' })).status, 404);
+  assert.equal(logged().length, 0);
+});
+
+test('a chat is copied in words staff can read: the customer, the bot, a tap, "talk to our team"; never the team number', async () => {
+  await handleInbound({ phone: PHONE, waName: 'Ali', text: 'hello there', eventId: 'wamid.in1' });
+  await handleInbound({ phone: PHONE, waName: 'Ali', replyId: 'menu:team', text: 'Talk to our team', eventId: 'wamid.in2' });
+  await support.flush();
+
+  const posted = calls.find((c) => c.url.endsWith('/support/log'));
+  assert.equal(posted.init.headers['X-Support-Key'], KEY);
+  assert.equal(posted.init.headers['X-Tenant'], 'mdawra');
+  const entries = logged();
+  assert.deepEqual(
+    entries.map((e) => [e.direction, e.kind, e.body]),
+    [
+      ['INBOUND', 'MESSAGE', 'hello there'],
+      ['OUTBOUND', 'MESSAGE', 'Hello! What would you like?'],
+      ['INBOUND', 'MESSAGE', '[Tapped: Talk to our team]'],
+      ['INBOUND', 'HANDOFF', 'Asked to talk to the team: Tapped "Talk to our team"'],
+      ['OUTBOUND', 'MESSAGE', 'To talk to our team, please call the restaurant on +965 22008080. They will help you right away.'],
+    ],
+  );
+  assert.ok(entries.every((e) => e.phone === PHONE));
+  assert.equal(entries[0].name, 'Ali');
+  assert.equal(entries[0].waMessageId, 'wamid.in1');
+  assert.match(entries[1].waMessageId, /^wamid\.out/);
+  // The team was alerted on its own number, and that alert is not part of the customer's conversation.
+  assert.equal(sentTo(KITCHEN).length, 1);
+  assert.ok(!entries.some((e) => e.phone === KITCHEN));
+  assert.deepEqual(support.queued(), []);
+});
+
+test('a complaint reaches the inbox with its reference', async () => {
+  Object.assign(sessions.get(PHONE, 'Ali'), { greeted: true, lang: 'en', complaint: { stage: 'DESCRIBE' } });
+  await handleInbound({ phone: PHONE, waName: 'Ali', text: 'the food arrived cold', eventId: 'wamid.c1' });
+  await support.flush();
+  const complaint = logged().find((e) => e.kind === 'COMPLAINT');
+  assert.equal(complaint.body, 'the food arrived cold');
+  assert.equal(complaint.ref, orders.listComplaints()[0].ref);
+  assert.equal(complaint.id, `complaint:${complaint.ref}`);
+});
+
+test('while the website does not answer the copies wait; a batch it refuses as malformed is dropped', async () => {
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    logAnswer = () => ({ status: 503, json: { error: 'down' } });
+    await handleInbound({ phone: PHONE, waName: 'Ali', text: 'hello there', eventId: 'wamid.in1' });
+    assert.equal(await support.flush(), false);
+    assert.equal(support.queued().length, 2, 'the message and the reply wait');
+
+    logAnswer = () => ({ json: { ok: true } });
+    assert.equal(await support.flush(), true);
+    assert.deepEqual(support.queued(), []);
+
+    logAnswer = () => ({ status: 400, json: { error: 'bad entry' } });
+    support.record({ phone: PHONE, body: 'x' });
+    assert.equal(await support.flush(), true);
+    assert.deepEqual(support.queued(), []);
+  } finally {
+    console.error = realError;
+  }
+});
+
+test('a staff answer from the inbox reaches the customer, and the bot keeps quiet until it is handed back', async () => {
+  assert.equal((await post('/support/reply', { phone: PHONE, text: 'Hi' }, null)).status, 401);
+  assert.equal((await post('/support/reply', { phone: PHONE, text: 'Hi' }, 'wrong-key')).status, 401);
+  assert.equal((await post('/support/reply', { phone: 'abc', text: 'Hi' })).status, 400);
+
+  const res = await post('/support/reply', { phone: `+${PHONE}`, text: 'Hi Ali, this is Mona from Modawrah. How can I help?', author: 'Mona' });
+  assert.equal(res.status, 200);
+  const answer = await res.json();
+  assert.equal(answer.ok, true);
+  assert.match(answer.waMessageId, /^wamid\.out/);
+  assert.ok(Date.parse(answer.botPausedUntil) > Date.now() + 29 * 60_000);
+  assert.equal(sentTo(PHONE).at(-1).text.body, 'Hi Ali, this is Mona from Modawrah. How can I help?');
+
+  // The customer answers: copied to the inbox, and the bot says nothing.
+  const sent = sentTo(PHONE).length;
+  await handleInbound({ phone: PHONE, waName: 'Ali', text: 'my order is late', eventId: 'wamid.in3' });
+  assert.equal(modelCalls, 0);
+  assert.equal(sentTo(PHONE).length, sent);
+
+  // Handed back: the bot answers again, knowing what staff said.
+  assert.equal((await post('/support/release', { phone: PHONE })).status, 200);
+  await handleInbound({ phone: PHONE, waName: 'Ali', text: 'thanks, one more thing', eventId: 'wamid.in4' });
+  assert.equal(modelCalls, 1);
+  assert.equal(sentTo(PHONE).length, sent + 1);
+  assert.ok(sessions.get(PHONE).history.some((h) => h.content === '[Staff, Mona]: Hi Ali, this is Mona from Modawrah. How can I help?'));
+
+  await support.flush();
+  const entries = logged();
+  const staff = entries.find((e) => e.author === 'Mona');
+  assert.equal(staff.direction, 'OUTBOUND');
+  assert.equal(staff.body, 'Hi Ali, this is Mona from Modawrah. How can I help?');
+  assert.ok(entries.some((e) => e.direction === 'INBOUND' && e.body === 'my order is late'));
+});
+
+test('WhatsApp refusing a staff answer (more than 24 hours since the customer wrote) comes back with its code', async () => {
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    sendAnswer = () => ({ status: 400, json: { error: { message: 'Re-engagement message', code: 131047 } } });
+    const res = await post('/support/reply', { phone: PHONE, text: 'Hello again', author: 'Mona' });
+    assert.equal(res.status, 502);
+    assert.deepEqual(await res.json(), { error: 'Re-engagement message', code: 131047 });
+    assert.equal(sessions.peek(PHONE)?.staffUntil ?? null, null, 'nothing was sent, so the bot is not paused');
+  } finally {
+    console.error = realError;
+  }
+});

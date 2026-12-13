@@ -20,6 +20,11 @@ export const config = {
   branchLocations: process.env.BRANCH_LOCATIONS || '',
   // Menu items that are a second listing of another item: "copyId=dishId", "|" between them (see menuCopies.js).
   menuAliases: process.env.MENU_ALIASES || '',
+  // A shared map pin stands in for block, street and building (the driver follows the pin). false: they are
+  // asked for as well.
+  pinReplacesAddress: process.env.PIN_REPLACES_ADDRESS !== 'false',
+  // A server key for Google's Geocoding API: the area and street are then read from a shared pin (src/places.js).
+  googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
   mdawra: {
     apiUrl: (process.env.MDAWRA_API_URL || 'http://localhost:4000/api').replace(/\/$/, ''),
@@ -70,6 +75,12 @@ export const config = {
       baseUrl: (process.env.MYFATOORAH_BASE_URL || 'https://apitest.myfatoorah.com').replace(/\/$/, ''),
       currency: process.env.MYFATOORAH_CURRENCY || 'KWD',
     },
+  },
+  support: {
+    // The dashboard's support inbox: the key shared with the website (its WHATSAPP_BOT_KEY). Empty: off.
+    key: process.env.SUPPORT_INBOX_KEY || '',
+    // After a staff answer from the inbox, the bot stays quiet for that customer this long (or until handed back).
+    holdMinutes: Number(process.env.SUPPORT_HOLD_MINUTES || 30),
   },
   kitchen: {
     // WhatsApp number (digits only, with country code) that receives a copy of every new order.

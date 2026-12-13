@@ -1,4 +1,4 @@
-import { money } from './agent.js';
+import { money, addressLine } from './agent.js';
 
 const PAYMENT = {
   en: { ONLINE: 'payment link (KNET or card)', CASH: 'cash on delivery', CARD: 'card on delivery' },
@@ -67,7 +67,7 @@ const dictionary = {
           ? branch
             ? `Pickup from our ${branch.name} branch (ready about ${branch.prep} min after you confirm)`
             : 'Pickup from the restaurant'
-          : `${feeLine('en', promo, pricing)}\nDeliver to: Area ${c.area}, Block ${c.block}, Street ${c.street}, Building ${c.building}${hasPin ? ' (map pin received)' : ''}`,
+          : `${feeLine('en', promo, pricing)}\nDeliver to: ${addressLine(c, 'en')}${hasPin ? (c.block && c.building ? ' (map pin received)' : ' (the driver follows your map pin)') : ''}`,
         ...chargeLines('en', pricing),
         c.notes ? WORDS.en.notes(c.notes) : null,
         paymentLine('en', paymentMethod, orderType, paymentRefused),
@@ -96,6 +96,9 @@ const dictionary = {
     aiUnavailable: 'Our ordering assistant is offline for a moment — please try again shortly.',
     closed: (hours) => `We are closed right now.${hours ? ` Working hours: ${hours}.` : ''} You can still tell me what you would like and order once we open.`,
     minimumOrder: (min) => `The minimum order is ${money(min)} — shall I add something else?`,
+    // What a pin leaves to ask: the area, the house or building number, or both.
+    pinNeeds: (area, building) =>
+      `Thanks, I have your location pin. ${area && building ? 'Which area is it in, and what is your house or building number?' : area ? 'Which area is it in? (for example Fintas or Salmiya)' : 'What is your house or building number?'}`,
     // Said once, when the delivery area becomes known. fee null = the area charges by block and the block is not known yet.
     deliveryTerms: (area, fee, min) =>
       `Delivery to ${area}: ${fee === null ? 'the fee depends on your block, so I will show it once I have your block' : `fee ${money(fee)}`}${min > 0 ? `, minimum order ${money(min)}` : ''}.`,
@@ -240,12 +243,8 @@ const dictionary = {
     deliveryAreas: (groups) =>
       ['We deliver to these areas:', ...groups.map(([branch, areas]) => `${branch ? `*From our ${branch} branch*\n` : ''}${areas.join(', ')}`), 'Send me your area and I will tell you the delivery fee.'].join('\n\n'),
     phoneCallOnly: 'a normal phone call, not WhatsApp',
-    humanHandoff: (contact = null, alerted = true) =>
-      alerted
-        ? `I have passed this to the restaurant team; someone will get back to you here shortly.${contact ? ` For anything urgent, call ${contact}.` : ''}`
-        : contact
-          ? `Our team does not answer in this chat yet. Please call us on ${contact} and they will help you right away.`
-          : 'Our team does not answer in this chat yet. Please contact the restaurant directly.',
+    // "Talk to our team": the restaurant asks customers to call (its choice, 2026-12-13).
+    callUs: (contact = null) => `To talk to our team, please call the restaurant${contact ? ` on ${contact}` : ' directly'}. They will help you right away.`,
     kitchenProblem: (n, phone) => `Customer ${phone} reports order ${n} NOT received / a problem. Please contact them.`,
     kitchenHuman: (phone, text) => `Customer ${phone} asked for a person: "${text}"`,
     kitchenFeedback: (n, rating, comment) => `Feedback for order ${n}: ${rating}/5${comment ? ` — "${comment}"` : ''}`,
@@ -260,7 +259,7 @@ const dictionary = {
           ? branch
             ? `استلام من فرع ${branch.name} (يكون جاهز تقريباً بعد ${branch.prep} دقيقة من التأكيد)`
             : 'استلام من المطعم'
-          : `${feeLine('ar', promo, pricing)}\nالتوصيل إلى: منطقة ${c.area}، قطعة ${c.block}، شارع ${c.street}، مبنى ${c.building}${hasPin ? ' (وصلني الموقع على الخريطة)' : ''}`,
+          : `${feeLine('ar', promo, pricing)}\nالتوصيل إلى: ${addressLine(c, 'ar')}${hasPin ? (c.block && c.building ? ' (وصلني الموقع على الخريطة)' : ' (السايق يمشي على موقعك بالخريطة)') : ''}`,
         ...chargeLines('ar', pricing),
         c.notes ? WORDS.ar.notes(c.notes) : null,
         paymentLine('ar', paymentMethod, orderType, paymentRefused),
@@ -289,6 +288,8 @@ const dictionary = {
     aiUnavailable: 'مساعد الطلبات غير متاح للحظات — جرّب مرة ثانية بعد قليل.',
     closed: (hours) => `المطعم مغلق حالياً.${hours ? ` أوقات العمل: ${hours}.` : ''} تقدر تقول لي طلبك وأجهزه لك أول ما نفتح.`,
     minimumOrder: (min) => `الحد الأدنى للطلب ${money(min)} — أضيف لك شي ثاني؟`,
+    pinNeeds: (area, building) =>
+      `مشكور، وصلني موقعك. ${area && building ? 'في أي منطقة، وشنو رقم البيت أو المبنى؟' : area ? 'في أي منطقة؟ (مثلاً الفنطاس أو السالمية)' : 'شنو رقم البيت أو المبنى؟'}`,
     deliveryTerms: (area, fee, min) =>
       `التوصيل إلى ${area}: ${fee === null ? 'رسوم التوصيل على حسب القطعة، أبينها لك أول ما تعطيني القطعة' : `رسوم التوصيل ${money(fee)}`}${min > 0 ? `، والحد الأدنى للطلب ${money(min)}` : ''}.`,
     orderPlaced: (number, total, items) =>
@@ -421,12 +422,7 @@ const dictionary = {
     deliveryAreas: (groups) =>
       ['نوصل لهالمناطق:', ...groups.map(([branch, areas]) => `${branch ? `*من فرع ${branch}*\n` : ''}${areas.join('، ')}`), 'اكتب لي منطقتك وأقول لك رسوم التوصيل.'].join('\n\n'),
     phoneCallOnly: 'اتصال عادي، مو واتساب',
-    humanHandoff: (contact = null, alerted = true) =>
-      alerted
-        ? `حوّلت الموضوع لفريق المطعم وبيردون عليك هنا قريباً.${contact ? ` وإذا الموضوع مستعجل اتصل على ${contact}.` : ''}`
-        : contact
-          ? `فريقنا ما يرد من هالمحادثة للحين. اتصل علينا على ${contact} وبيساعدونك على طول.`
-          : 'فريقنا ما يرد من هالمحادثة للحين. تواصل مع المطعم مباشرة لو سمحت.',
+    callUs: (contact = null) => `للتواصل مع فريقنا، اتصل على المطعم${contact ? ` على ${contact}` : ' مباشرة'} وبيساعدونك على طول.`,
     kitchenProblem: (n, phone) => `العميل ${phone} يبلغ أن الطلب ${n} لم يُستلم / فيه مشكلة. الرجاء التواصل معه.`,
     kitchenHuman: (phone, text) => `العميل ${phone} يطلب التحدث مع شخص: "${text}"`,
     kitchenFeedback: (n, rating, comment) => `تقييم الطلب ${n}: ${rating}/5${comment ? ` — "${comment}"` : ''}`,
