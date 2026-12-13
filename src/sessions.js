@@ -23,18 +23,25 @@ const load = () => {
   }
 };
 
+const write = () => {
+  try {
+    fs.mkdirSync(path.dirname(FILE), { recursive: true });
+    fs.writeFileSync(FILE, JSON.stringify(Object.fromEntries(store)));
+  } catch (error) {
+    console.error('[sessions] could not persist sessions', error.message);
+  }
+};
 let flushTimer = null;
 const flush = () => {
   if (!FILE) return;
   clearTimeout(flushTimer);
-  flushTimer = setTimeout(() => {
-    try {
-      fs.mkdirSync(path.dirname(FILE), { recursive: true });
-      fs.writeFileSync(FILE, JSON.stringify(Object.fromEntries(store)));
-    } catch (error) {
-      console.error('[sessions] could not persist sessions', error.message);
-    }
-  }, 200);
+  flushTimer = setTimeout(write, 200);
+};
+/** Writes the conversations at once (before an order goes out), instead of a moment later. */
+export const flushNow = () => {
+  if (!FILE) return;
+  clearTimeout(flushTimer);
+  write();
 };
 
 load();
@@ -50,7 +57,10 @@ export const blank = (phone, waName) => ({
   orderType: null,
   pickupLocationId: null,
   location: null,
-  awaitingConfirmation: false,
+  // The order summary waiting for the customer's yes: { id, key, terms, createdAt, shownSeq } (see flow.js, reviewOrder).
+  review: null,
+  // Counts the replies sent in this chat: a typed "yes" counts only when the summary was the last thing said.
+  replySeq: 0,
   lastOrderId: null,
   lastOrderNumber: null,
   history: [],
@@ -125,7 +135,7 @@ export const resetOrder = (session) => {
   session.orderType = null;
   session.pickupLocationId = null;
   session.location = null;
-  session.awaitingConfirmation = false;
+  session.review = null;
   return save(session);
 };
 

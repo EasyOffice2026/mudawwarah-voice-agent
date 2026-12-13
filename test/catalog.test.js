@@ -1,6 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { menu, settings, mockFetch, bodyOf, sentTexts, sentMessages } from './helpers.js';
+import { menu, settings, mockFetch, bodyOf, sentTexts, sentMessages, confirmId, changeId, checkouts } from './helpers.js';
 import { config } from '../src/config.js';
 import * as sessions from '../src/sessions.js';
 import * as orders from '../src/orders.js';
@@ -141,6 +141,7 @@ function describe_withCatalogue() {
   beforeEach(() => {
     config.whatsapp.catalogId = 'cat-99';
     sessions.clearAll();
+    checkouts.clearAll();
     orders.clearAll();
     mdawra.clearCache();
     prompts = [];
@@ -234,7 +235,7 @@ function describe_withCatalogue() {
 
     await handleInbound({ phone: PHONE, text: 'Garlic. Sara, Salmiya block 4 street 5 building 12, cash' });
     assert.match(sentMessages(calls).at(-1).text, /Please check your order:\n1\. 4 × Cola — 2\.000 KWD\n2\. 2 × Chicken Shawarma \(Garlic\) — 3\.000 KWD/);
-    await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+    await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
     assert.deepEqual(createdOrders[0].items, [
       { menuItemId: 'item-cola', quantity: 4, optionIds: [] },
       { menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] },

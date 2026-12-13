@@ -93,3 +93,11 @@ export const sentMessages = (calls) =>
     .map((b) => ({ to: b.to, type: b.type, text: b.text?.body ?? b.interactive?.body?.text ?? b.image?.caption ?? '', body: b }));
 export const sentTexts = (calls) =>
   calls.filter((c) => c.url.includes('/12345/messages')).map((c) => bodyOf(c)).filter((b) => b.type === 'text').map((b) => ({ to: b.to, text: b.text.body }));
+
+// Loaded after the settings above are in place (a static import would read the configuration first).
+const sessionsModule = await import('../src/sessions.js');
+const checkoutsModule = await import('../src/checkouts.js');
+/** The Confirm / Change button ids of the order summary now waiting for this customer, as WhatsApp would send them back. */
+export const confirmId = (phone = '96550001111') => `order:confirm:${sessionsModule.peek(phone)?.review?.id || 'none'}`;
+export const changeId = (phone = '96550001111') => `order:change:${sessionsModule.peek(phone)?.review?.id || 'none'}`;
+export const checkouts = checkoutsModule;

@@ -51,7 +51,7 @@ const persist = () => writeJson(FILE, Object.fromEntries(tracked));
  * `paidThroughWebsite`: the order waits on the website's own payment page. The website keeps it from the kitchen
  * until it is paid, so the kitchen's copy (`kitchenText`) is held back here too and sent when the payment shows.
  */
-export const track = ({ order, phone, lang, paymentMethod, paymentReference = null, paymentUrl = null, pickupBranch = null, paidThroughWebsite = false, kitchenText = null }) => {
+export const track = ({ order, phone, lang, paymentMethod, paymentReference = null, paymentUrl = null, pickupBranch = null, paidThroughWebsite = false, kitchenText = null, paid = paymentMethod !== 'ONLINE' }) => {
   const entry = {
     id: order.id,
     orderNumber: order.orderNumber,
@@ -65,7 +65,7 @@ export const track = ({ order, phone, lang, paymentMethod, paymentReference = nu
     pickupBranch,
     paidThroughWebsite,
     kitchenText,
-    paid: paymentMethod !== 'ONLINE',
+    paid,
     status: order.status || 'PENDING',
     receiptAsked: false,
     createdAt: Date.now(),
@@ -140,9 +140,15 @@ export const markPaid = async (entry) => {
   await notifyKitchen(entry.kitchenText ? `${entry.kitchenText}\nPAID online — start preparing.` : `Order ${entry.orderNumber} PAID online — start preparing.`);
 };
 
+// The statuses only a paid order can have on the website: it confirms an order the moment its payment arrives,
+// and until then the order is hidden from the order desk, so nobody can move it along by hand.
+const PAID_STATUSES = ['CONFIRMED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'REACHED', 'DELIVERED'];
+
 /**
  * An order waiting on the website's payment page, read from its status there: still PENDING means not paid yet;
  * the website confirms it the moment the payment arrives, and cancels it when the payment fails or is given up.
+ * Only one of the paid statuses counts as proof of payment: any other answer (a status this service does not
+ * know) leaves the order unpaid and the kitchen's notice held back.
  * Returns true when this pass has said all there is to say about the new status.
  */
 const settleWebsitePayment = async (entry, status) => {
@@ -151,6 +157,7 @@ const settleWebsitePayment = async (entry, status) => {
     untrack(entry.id);
     return true;
   }
+  if (!PAID_STATUSES.includes(status)) return true;
   await markPaid(entry);
   // "Payment received, the kitchen is starting" already covers the confirmation.
   return status === 'CONFIRMED';

@@ -1,6 +1,7 @@
 import { app } from './app.js';
 import { config, isWhatsappConfigured, isOpenAiConfigured } from './config.js';
 import * as orders from './orders.js';
+import { startReconciling } from './flow.js';
 import { checkKey } from './openai.js';
 
 app.listen(config.port, async () => {
@@ -11,6 +12,7 @@ app.listen(config.port, async () => {
   if (!isOpenAiConfigured()) console.warn('OPENAI_API_KEY not set — voice notes cannot be transcribed');
   if (!orders.teamIsAlerted()) console.warn('KITCHEN_WHATSAPP_NUMBER not set — complaints, "talk to our team" and "order not received" alert nobody; customers are given the restaurant phone from the website settings instead');
   orders.startPolling();
+  startReconciling();
   // A set but rejected key is said at start, not found later by a customer getting "assistant offline".
   const ai = await checkKey();
   if (isOpenAiConfigured() && !ai.ok) console.error(`[startup] OpenAI refuses the key, every customer will get "assistant offline": ${ai.error}`);

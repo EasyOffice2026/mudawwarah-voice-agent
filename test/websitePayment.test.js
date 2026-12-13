@@ -2,7 +2,7 @@
 // checkout does. The order waits there, unseen by the kitchen, until it is paid; nothing falls back to cash.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { menu, settings as baseSettings, mockFetch, sentTexts, sentMessages } from './helpers.js';
+import { menu, settings as baseSettings, mockFetch, sentTexts, sentMessages, confirmId, changeId, checkouts } from './helpers.js';
 import * as sessions from '../src/sessions.js';
 import * as orders from '../src/orders.js';
 import * as mdawra from '../src/mdawra.js';
@@ -42,6 +42,7 @@ let calls;
 
 beforeEach(() => {
   sessions.clearAll();
+  checkouts.clearAll();
   orders.clearAll();
   mdawra.clearCache();
   modelTurns = [];
@@ -118,10 +119,11 @@ test('online-only restaurant: payment is not asked, cash is never taken, and the
 
   const review = sentMessages(calls).filter((m) => m.to === PHONE).at(-1);
   assert.match(review.text, /Payment: payment link \(KNET or card\)/);
-  assert.deepEqual(review.body.interactive.action.buttons.map((b) => b.reply.id), ['order:confirm', 'order:change']);
+  assert.deepEqual(review.body.interactive.action.buttons.map((b) => b.reply.id), [confirmId(), changeId()]);
+  assert.match(confirmId(), /^order:confirm:[0-9a-f]{16}$/);
   assert.equal(createdOrders.length, 0);
 
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders.length, 1);
   assert.equal(createdOrders[0].paymentMethod, 'KNET');
   assert.equal(createdOrders[0].lang, 'en');
@@ -139,7 +141,7 @@ test('online-only restaurant: payment is not asked, cash is never taken, and the
 
 test('once the website shows the order paid, the customer is thanked and the kitchen gets the order for the first time', async () => {
   await orderUpToReview();
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
 
   // Still unpaid: nothing new is said.
   const before = toCustomer().length;
@@ -165,7 +167,7 @@ test('once the website shows the order paid, the customer is thanked and the kit
 
 test('an order that was never paid: the customer is told it was cancelled, the kitchen never hears of it', async () => {
   await orderUpToReview();
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   orderStatus = 'CANCELLED';
   await orders.pollOnce();
   assert.match(toCustomer().at(-1).text, /Order MD-1001 was not paid, so it was cancelled and nothing was charged/);
@@ -175,7 +177,7 @@ test('an order that was never paid: the customer is told it was cancelled, the k
 
 test('"link" sends the same payment page again', async () => {
   await orderUpToReview();
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   await handleInbound({ phone: PHONE, text: 'send link' });
   assert.ok(toCustomer().at(-1).text.includes(PAY_PAGE));
   assert.equal(createdOrders.length, 1, 'no second order');
@@ -184,12 +186,68 @@ test('"link" sends the same payment page again', async () => {
 test('when the website cannot open its payment page, nothing is placed and nothing turns into cash', async () => {
   orderAnswer = () => ({ status: 502, json: { error: 'The payment page could not be opened. Nothing was charged. Please try again.' } });
   await orderUpToReview();
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
-  assert.match(toCustomer().at(-1).text, /payment page could not be opened just now, so the order was not placed and nothing was charged/);
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  // Said by the website itself, so it is certain: nothing was placed, and the summary comes back with new buttons.
+  const back = sentMessages(calls).filter((m) => m.to === PHONE).at(-1);
+  assert.match(back.text, /^The payment page could not be opened just now, so the order was not placed and nothing was charged\. Here is your order again, to confirm in a moment:\n\nPlease check your order:/);
+  assert.deepEqual(back.body.interactive.action.buttons.map((b) => b.reply.id), [confirmId(), changeId()]);
   assert.equal(orders.get('order-1'), null);
   assert.equal(toKitchen().length, 0);
+  assert.equal(checkouts.uncertain().length, 0);
   // The order is still in the chat, ready to confirm again.
   assert.equal(sessions.get(PHONE).cart.length, 1);
+});
+
+test('an online order answered without a payment page is not confirmed, not cash, and the kitchen gets no order notice', async () => {
+  orderAnswer = (payload) => ({
+    json: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', total: '4.000', orderType: payload.orderType, paymentMethod: payload.paymentMethod, customerName: payload.customerName, customerPhone: payload.customerPhone, address: payload.address, items: [] },
+  });
+  settings = { ...settings, contactPhone: '+965 22001111' };
+  await orderUpToReview();
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  assert.equal(toCustomer().at(-1).text, 'Order MD-1001 was received, but its payment page could not be prepared, so it is not confirmed and nothing was charged. Please call us on +965 22001111 to complete it.');
+  const entry = orders.get('order-1');
+  assert.equal(entry.paid, false);
+  assert.equal(entry.paymentMethod, 'ONLINE', 'never switched to cash or card');
+  assert.deepEqual(toKitchen().map((m) => m.text), ['Order MD-1001 (96550001111): online payment was chosen but no payment page could be made. It is NOT paid. Please contact the customer.']);
+
+  // Asking for the link does not invent one, and a status the service does not know is not proof of payment.
+  await handleInbound({ phone: PHONE, text: 'send link' });
+  assert.match(toCustomer().at(-1).text, /payment page could not be prepared/);
+  orderStatus = 'ON_HOLD';
+  await orders.pollOnce();
+  assert.equal(orders.get('order-1').paid, false);
+  assert.equal(toKitchen().length, 1);
+});
+
+test('the website saying PAID in its answer is the proof that releases the order to the kitchen', async () => {
+  orderAnswer = (payload) => ({
+    json: { id: 'order-1', orderNumber: 'MD-1001', status: 'CONFIRMED', paymentStatus: 'PAID', total: '4.000', orderType: payload.orderType, paymentMethod: payload.paymentMethod, customerName: payload.customerName, customerPhone: payload.customerPhone, address: payload.address, items: [{ nameEn: 'Chicken Shawarma', quantity: 2, customizations: [] }] },
+  });
+  await orderUpToReview();
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  assert.match(toCustomer().at(-1).text, /Order MD-1001 is confirmed/);
+  assert.equal(orders.get('order-1').paid, true);
+  assert.match(toKitchen()[0].text, /New WhatsApp order MD-1001[\s\S]*PAID online — start preparing\./);
+});
+
+test('a total from the website that differs from the summary is told to the customer and the team at once', async () => {
+  orderAnswer = (payload) => ({
+    json: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', paymentStatus: 'PENDING', paymentUrl: PAY_PAGE, total: '4.500', orderType: payload.orderType, paymentMethod: payload.paymentMethod, customerName: payload.customerName, customerPhone: payload.customerPhone, address: payload.address, items: [] },
+  });
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    await orderUpToReview();
+    assert.match(sentMessages(calls).at(-1).text, /\nTotal: 4\.000 KWD\n/);
+    await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  } finally {
+    console.error = realError;
+  }
+  const sent = toCustomer().at(-1).text;
+  assert.match(sent, /Order MD-1001 is reserved — total 4\.500 KWD/);
+  assert.match(sent, /priced this order at 4\.500 KWD, not 4\.000 KWD as in the summary/);
+  assert.deepEqual(toKitchen().map((m) => m.text), ["Order MD-1001: the website's total is 4.500 KWD, the customer was shown 4.000 KWD. Please check before preparing."]);
 });
 
 test('with the restaurant\'s payment page switched off, an online-only restaurant takes no order on WhatsApp', async () => {
@@ -206,7 +264,7 @@ test('a restaurant that also takes cash: a cash order goes straight to the kitch
     json: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', total: '4.000', orderType: payload.orderType, paymentMethod: payload.paymentMethod, customerName: payload.customerName, customerPhone: payload.customerPhone, address: payload.address, items: [] },
   });
   await orderUpToReview({ paymentMethod: 'CASH' });
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders[0].paymentMethod, 'CASH');
   assert.match(toCustomer().at(-1).text, /Order MD-1001 is confirmed/);
   assert.equal(toKitchen().length, 1);

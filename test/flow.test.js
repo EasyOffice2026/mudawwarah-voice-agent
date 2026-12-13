@@ -1,10 +1,10 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { menu, settings, mockFetch, bodyOf, sentTexts, sentMessages } from './helpers.js';
+import { menu, settings, mockFetch, bodyOf, sentTexts, sentMessages, confirmId, changeId, checkouts } from './helpers.js';
 import * as sessions from '../src/sessions.js';
 import * as orders from '../src/orders.js';
 import * as mdawra from '../src/mdawra.js';
-import { handleInbound, ratingFrom } from '../src/flow.js';
+import { handleInbound, ratingFrom, reconcileOnce, resolveCheckout } from '../src/flow.js';
 import { config } from '../src/config.js';
 import * as wa from '../src/whatsapp.js';
 
@@ -35,6 +35,10 @@ let orderStatus = 'PENDING';
 let branches = [];
 let zones = [];
 let promotions = [];
+// The total the website answers an order with; null = the total of the summary the customer confirmed.
+let orderTotal = null;
+// What the next voice note is heard as.
+let transcript = '';
 
 // Pickup branches as the website returns them: open 24h (equal open/close) or closed every day.
 const allWeek = (entry) => Array.from({ length: 7 }, (_, day) => ({ day, ...entry }));
@@ -43,6 +47,7 @@ const ARDIYA = { id: 'b-ardiya', nameEn: 'Al Ardiya', nameAr: 'العارضية'
 
 beforeEach(() => {
   sessions.clearAll();
+  checkouts.clearAll();
   orders.clearAll();
   mdawra.clearCache();
   modelTurns = [];
@@ -52,6 +57,8 @@ beforeEach(() => {
   branches = [];
   zones = [];
   promotions = [];
+  orderTotal = null;
+  transcript = 'أبي شاورما دجاج ثنتين بثوم';
   calls = mockFetch({
     'GET /promotions': () => ({ json: promotions }),
     'GET /categories': () => ({ json: menu }),
@@ -62,16 +69,16 @@ beforeEach(() => {
       const payload = JSON.parse(init.body);
       createdOrders.push(payload);
       const pickupLocation = branches.find((b) => b.id === payload.pickupLocationId) || null;
-      return { json: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', total: '4.000', orderType: payload.orderType, paymentMethod: payload.paymentMethod, customerName: payload.customerName, customerPhone: payload.customerPhone, address: payload.address, pickupLocation, items: [{ nameEn: 'Chicken Shawarma', quantity: 2, customizations: [{ nameEn: 'Garlic' }] }] } };
+      return { json: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', total: orderTotal ?? Number(checkouts.list()[0]?.terms.total ?? 4).toFixed(3), orderType: payload.orderType, paymentMethod: payload.paymentMethod, customerName: payload.customerName, customerPhone: payload.customerPhone, address: payload.address, pickupLocation, items: [{ nameEn: 'Chicken Shawarma', quantity: 2, customizations: [{ nameEn: 'Garlic' }] }] } };
     },
-    'GET /orders/track/order-1': () => ({ json: { id: 'order-1', orderNumber: 'MD-1001', status: orderStatus, orderType: 'DELIVERY' } }),
+    'GET /orders/track/order-1': () => ({ json: { id: 'order-1', orderNumber: 'MD-1001', status: orderStatus, orderType: 'DELIVERY', total: '4.000', items: [{ nameEn: 'Chicken Shawarma', quantity: 2 }] } }),
     'POST /chat/completions': (_url, init) => {
       prompts.push(JSON.parse(init.body));
       const next = modelTurns.shift();
       assert.ok(next, 'model called more times than scripted');
       return { json: { choices: [{ message: { content: JSON.stringify(next) } }] } };
     },
-    'POST /audio/transcriptions': () => ({ json: { text: 'أبي شاورما دجاج ثنتين بثوم', language: 'arabic' } }),
+    'POST /audio/transcriptions': () => ({ json: { text: transcript, language: 'arabic' } }),
     'POST /audio/speech': () => ({ buffer: Buffer.from('OggS'), contentType: 'audio/ogg' }),
     'GET /media-1': () => ({ json: { url: 'https://cdn.test/voice.ogg', mime_type: 'audio/ogg' } }),
     'GET https://cdn.test/voice.ogg': () => ({ buffer: Buffer.from('voice'), contentType: 'audio/ogg' }),
@@ -79,6 +86,12 @@ beforeEach(() => {
     'POST /12345/messages': () => ({ json: { messages: [{ id: 'wamid.1' }] } }),
   });
 });
+
+/** Brings the order summary with its Confirm / Change buttons, the way a customer gets it: by asking to finish. */
+const openReview = async (lang = 'en', phone = PHONE) => {
+  modelTurns.push(turn(lang, 'ok', { action: 'place_order' }));
+  await handleInbound({ phone, text: lang === 'ar' ? 'خلاص هذا طلبي' : 'that is all' });
+};
 
 test('a voice note is transcribed, sold against the live menu and answered with text + voice', async () => {
   modelTurns.push(turn('ar', 'ضفت لك شاورمتين بالثوم، المجموع ثلاث دنانير. تحب كولا معها؟', { add: [{ item: 1, quantity: 2, options: ['1a'] }] }));
@@ -158,8 +171,6 @@ test('full order: details collected, order placed via Mdawra API, payment link s
     turn('en', 'Got it. What is your name and address?', { orderType: 'DELIVERY' }),
     turn('en', 'Thanks Sara. How would you like to pay?', { customer: { name: 'Sara', area: 'Salmiya', block: '4', street: '5', building: '12', notes: null } }),
     turn('en', 'Great, here is your order.', { paymentMethod: 'ONLINE', action: 'place_order' }),
-    // The model repeats the item while confirming; it must not become four shawarmas.
-    turn('en', 'Placing your order now.', { add: [{ item: 1, quantity: 2, options: ['1a'] }], action: 'place_order' }),
   );
   await handleInbound({ phone: PHONE, text: 'two chicken shawarma with garlic' });
   await handleInbound({ phone: PHONE, text: 'delivery' });
@@ -173,11 +184,12 @@ test('full order: details collected, order placed via Mdawra API, payment link s
   assert.match(review, /Please check your order:\n1\. 2 × Chicken Shawarma \(Garlic\) — 3\.000 KWD\nSubtotal: 3\.000 KWD/);
   assert.match(review, /Deliver to: Area Salmiya, Block 4, Street 5, Building 12\nPayment: payment link \(KNET or card\)/);
   assert.match(review, /Tap "Confirm order" or reply "yes"/);
-  assert.deepEqual(reviewMessage.body.interactive.action.buttons.map((b) => b.reply.id), ['order:confirm', 'order:change']);
+  assert.deepEqual(reviewMessage.body.interactive.action.buttons.map((b) => b.reply.id), [confirmId(), changeId()]);
 
-  // Typing "yes" instead of tapping the button also confirms.
+  // Typing "yes" right after the summary confirms it too, and the model is not asked (no turn is scripted for it).
   await handleInbound({ phone: PHONE, text: 'yes' });
   assert.equal(createdOrders.length, 1);
+  assert.equal(prompts.length, 4);
   assert.deepEqual(createdOrders[0].items, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
   assert.equal(createdOrders[0].paymentMethod, 'KNET');
   assert.equal(createdOrders[0].channel, 'WHATSAPP');
@@ -188,9 +200,8 @@ test('full order: details collected, order placed via Mdawra API, payment link s
   const toCustomer = texts.filter((m) => m.to === PHONE).at(-1).text;
   assert.match(toCustomer, /Order MD-1001 is reserved — total 4\.000 KWD/);
   assert.match(toCustomer, /https:\/\/agent\.test\/payments\/mock\/pay\?ref=order-1/);
-  const toKitchen = texts.filter((m) => m.to === KITCHEN);
-  assert.match(toKitchen[0].text, /New WhatsApp order MD-1001\n2 × Chicken Shawarma \(Garlic\)\nTotal: KWD 4\.000 — KNET\nDelivery: Area Salmiya/);
-  assert.match(toKitchen[0].text, /awaiting online payment/);
+  // Unpaid: the kitchen's notice waits for the payment.
+  assert.equal(texts.filter((m) => m.to === KITCHEN).length, 0);
 
   const session = sessions.get(PHONE);
   assert.deepEqual(session.cart, []);
@@ -203,7 +214,8 @@ test('full order: details collected, order placed via Mdawra API, payment link s
   await orders.markPaid(entry);
   texts = sentTexts(calls);
   assert.match(texts.at(-2).text, /Payment received for order MD-1001/);
-  assert.match(texts.at(-1).text, /PAID online/);
+  assert.match(texts.at(-1).text, /New WhatsApp order MD-1001\n2 × Chicken Shawarma \(Garlic\)\nTotal: KWD 4\.000 — KNET\nDelivery: Area Salmiya[\s\S]*PAID online — start preparing\./);
+  assert.equal(texts.at(-1).to, KITCHEN);
 
   // Kitchen moves the order along in the Mdawra admin; the poller relays it.
   orderStatus = 'PREPARING';
@@ -301,7 +313,7 @@ test('a location pin reaches the agent, is confirmed with the Confirm button and
   assert.equal(createdOrders.length, 0);
 
   // Tapping Confirm places the order without another model call (none is scripted).
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders.length, 1);
   assert.equal(createdOrders[0].deliveryLat, 29.0806);
   assert.equal(createdOrders[0].deliveryLng, 48.1306);
@@ -312,16 +324,17 @@ test('a location pin reaches the agent, is confirmed with the Confirm button and
 
   // A stale Confirm tap after the order was placed does nothing on its own; it goes to the agent as text.
   modelTurns.push(turn('en', 'Your order is already with the kitchen.'));
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders.length, 1);
 });
 
 test('the Change button reopens the order instead of placing it', async () => {
-  const session = sessions.get(PHONE);
-  Object.assign(session, { lang: 'ar', awaitingConfirmation: true, cart: [{ menuItemId: 'item-cola', quantity: 4, optionIds: [] }] });
-  await handleInbound({ phone: PHONE, replyId: 'order:change', text: 'أبي أغيّر شي' });
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { lang: 'ar' });
+  await openReview('ar');
+  assert.ok(sessions.get(PHONE).review);
+  await handleInbound({ phone: PHONE, replyId: changeId(), text: 'أبي أغيّر شي' });
   assert.equal(createdOrders.length, 0);
-  assert.equal(sessions.get(PHONE).awaitingConfirmation, false);
+  assert.equal(sessions.get(PHONE).review, null);
   assert.equal(sentTexts(calls).at(-1).text, 'أكيد، شنو تبي تغيّر؟');
 });
 
@@ -477,7 +490,7 @@ test('"link" while an order is still being put together reviews it with online p
   const review = sentMessages(calls).at(-1);
   assert.match(review.text, /Payment: payment link \(KNET or card\)/);
   assert.equal(review.body.interactive.type, 'button');
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders[0].paymentMethod, 'KNET');
   assert.match(sentTexts(calls).at(-1).text, /Order MD-1001 is reserved — total 4\.000 KWD\.\n2 × Chicken Shawarma \(Garlic\)\nPay securely/);
 });
@@ -496,7 +509,7 @@ test('asking for cash under the order summary does not place the order: the summ
     });
     modelTurns.push(turn('en', 'Sure.', { action: 'place_order' }));
     await handleInbound({ phone: PHONE, text: "that's all" });
-    assert.equal(sessions.get(PHONE).awaitingConfirmation, true);
+    assert.ok(sessions.get(PHONE).review);
 
     // The model answers a cash question with CASH and "place_order", as its instructions for link-only payment say.
     modelTurns.push(turn('en', 'Payment is by link only.', { paymentMethod: 'CASH', action: 'place_order' }));
@@ -504,8 +517,7 @@ test('asking for cash under the order summary does not place the order: the summ
     assert.equal(createdOrders.length, 0, 'a question about cash is not a yes');
     assert.match(sentMessages(calls).at(-1).text, /Please check your order:[\s\S]*\(cash is not available\)/);
 
-    // Told once: a yes now places it, even if the model repeats the refused method.
-    modelTurns.push(turn('en', 'Placing it.', { paymentMethod: 'CASH', action: 'place_order' }));
+    // Told once: a plain yes to that summary places it. The model is not asked.
     await handleInbound({ phone: PHONE, text: 'ok yes' });
     assert.equal(createdOrders.length, 1);
     assert.equal(createdOrders[0].paymentMethod, 'KNET');
@@ -533,7 +545,7 @@ test('asking to pay cash where the restaurant only takes KNET: the review says c
     await handleInbound({ phone: PHONE, text: "that's all, cash please" });
     assert.match(sentMessages(calls).at(-1).text, /Payment: payment link \(KNET or card\) \(cash is not available\)/);
     // The order itself goes to the website as KNET.
-    await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+    await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
     assert.equal(createdOrders[0].paymentMethod, 'KNET');
   } finally {
     Object.assign(settings, { paymentMethods: before.methods, onlinePayment: before.online });
@@ -702,7 +714,7 @@ test('tapping a branch makes the order pickup from it; review, order payload, ki
   await handleInbound({ phone: PHONE, replyId: 'order:review', text: 'Review my order' });
   assert.match(sentMessages(calls).at(-1).text, /Pickup from our Al Jahra branch \(ready about 25 min after you confirm\)\nPayment: cash at pickup/);
   assert.doesNotMatch(sentMessages(calls).at(-1).text, /Delivery fee/);
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders[0].orderType, 'PICKUP');
   assert.equal(createdOrders[0].pickupLocationId, 'b-jahra');
   assert.equal(createdOrders[0].address, undefined);
@@ -806,7 +818,7 @@ test('a blocked order is never announced as placed: minimum order and old Confir
   assert.equal(sentTexts(calls).at(-1).text, 'The minimum order is 2.000 KWD — shall I add something else?');
 
   // An old Confirm button does not reach the model: it gets the same real status.
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(sentTexts(calls).at(-1).text, 'The minimum order is 2.000 KWD — shall I add something else?');
   assert.equal(createdOrders.length, 0);
   assert.equal(prompts.length, 1);
@@ -849,7 +861,7 @@ test('a covered area (typed in Arabic) uses the zone fee, and the order carries 
   modelTurns.push(turn('en', 'Here is your order.', { action: 'place_order' }));
   await handleInbound({ phone: PHONE, text: 'place it' });
   assert.match(sentMessages(calls).at(-1).text, /Delivery fee: 0\.250 KWD/);
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders[0].zoneId, 'z-Jahra');
   assert.equal(createdOrders[0].area, 'Jahra');
 });
@@ -877,11 +889,11 @@ test('two taps on Confirm order, fired together, place the order once; the secon
     customer: { name: 'Sara', area: 'Salmiya', block: '4', street: '5', building: '12', notes: null },
     orderType: 'DELIVERY',
     paymentMethod: 'CASH',
-    awaitingConfirmation: true,
   });
+  await openReview();
   await Promise.all([
-    handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' }),
-    handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' }),
+    handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' }),
+    handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' }),
   ]);
   assert.equal(createdOrders.length, 1);
   const toCustomer = sentTexts(calls).filter((m) => m.to === PHONE).map((m) => m.text);
@@ -994,7 +1006,7 @@ test('a promo code is checked against the website, shown in the summary with the
   assert.match(review, /Subtotal: 3\.000 KWD\nDelivery fee: free with code FREEDEL\n/);
   assert.match(review, /\nTotal: 3\.000 KWD\n/);
   assert.match(prompts[1].messages[0].content, /promo code: FREEDEL/);
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders[0].promoCode, 'FREEDEL');
   assert.equal(sessions.get(PHONE).promoCode, null, 'the code belongs to that order only');
 });
@@ -1012,7 +1024,7 @@ test('a code below its minimum order is explained and not sent; an unknown code 
   const review = sentMessages(calls).at(-1).text;
   assert.match(review, /Code MDAWRA2 is not applied: add 3\.000 KWD more to use it\.\nDelivery fee: 1\.000 KWD/);
   assert.match(review, /\nTotal: 4\.000 KWD\n/);
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders.length, 1);
   assert.equal(createdOrders[0].promoCode, undefined, 'the website refuses an order whose code does not apply');
 });
@@ -1031,13 +1043,13 @@ test('a discount comes off the total; if the website refuses the code, the order
     String(url).endsWith('/orders') && init?.method === 'POST'
       ? Promise.resolve(new Response(JSON.stringify({ error: 'That promo code is not valid' }), { status: 404 }))
       : mocked(url, init);
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   globalThis.fetch = mocked;
-  const back = sentTexts(calls).at(-1).text;
+  const back = sentMessages(calls).at(-1).text;
   assert.match(back, /^The code MDAWRA2 is no longer valid, so I took it off\. Here is your order again:\n\nPlease check your order:/);
   assert.match(back, /\nTotal: 7\.000 KWD\n/);
   assert.equal(createdOrders.length, 0);
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders.length, 1);
   assert.equal(createdOrders[0].promoCode, undefined);
 });
@@ -1078,7 +1090,7 @@ test('notes are shown in the summary, reach the kitchen, and belong to that orde
   modelTurns.push(turn('en', 'ok', { action: 'place_order' }));
   await handleInbound({ phone: PHONE, text: 'place it' });
   assert.match(sentMessages(calls).at(-1).text, /\nNotes: no onions, ring the bell\nPayment: cash on delivery\nTotal: 4\.000 KWD\n/);
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders[0].notes, 'no onions, ring the bell');
   const { customer } = sessions.get(PHONE);
   assert.equal(customer.notes, null, 'the next order starts without the old notes');
@@ -1122,7 +1134,7 @@ test('a customer on a foreign WhatsApp number is asked for a Kuwait mobile; the 
   modelTurns.push(turn('en', 'Thanks!', { customer: { name: null, phone: '+965 5000 1234', area: null, block: null, street: null, building: null, notes: null } }));
   await handleInbound({ phone: ABROAD, text: 'my kuwait number is 5000 1234' });
   assert.match(sentMessages(calls).at(-1).text, /^Please check your order:/);
-  await handleInbound({ phone: ABROAD, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: ABROAD, replyId: confirmId(ABROAD), text: 'Confirm order' });
   assert.equal(createdOrders[0].customerPhone, '50001234');
   assert.equal(createdOrders[0].notes, 'WhatsApp: +447700900123');
 });
@@ -1171,12 +1183,12 @@ test('a code that ends between the summary and the confirmation: nothing is plac
 
   promotions = [];
   mdawra.clearCache('promotions');
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
-  const back = sentTexts(calls).at(-1).text;
-  assert.match(back, /^Sorry, the code "FREEDEL" is not valid or has ended\.\n\nPlease check your order:/);
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  const back = sentMessages(calls).at(-1).text;
+  assert.match(back, /^Something in your order changed since the summary[^\n]*\n\nSorry, the code "FREEDEL" is not valid or has ended\.\n\nPlease check your order:/);
   assert.match(back, /Delivery fee: 1\.000 KWD[\s\S]*\nTotal: 4\.000 KWD\n/);
   assert.equal(createdOrders.length, 0);
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders.length, 1);
 });
 
@@ -1239,31 +1251,6 @@ test('a "received" button for another customer\'s order does nothing', async () 
   assert.notEqual(orders.get('order-8'), null);
 });
 
-test('when the website does not answer an order in time, the customer is not told to try again (it may have gone through)', async () => {
-  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { awaitingConfirmation: true });
-  const mocked = globalThis.fetch;
-  const realError = console.error;
-  console.error = () => {};
-  try {
-    globalThis.fetch = (url, init = {}) =>
-      String(url).endsWith('/orders') && init.method === 'POST'
-        ? Promise.reject(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }))
-        : mocked(url, init);
-    await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
-  } finally {
-    globalThis.fetch = mocked;
-    console.error = realError;
-  }
-  const reply = sentTexts(calls).at(-1).text;
-  assert.match(reply, /cannot confirm that your order went through/);
-  assert.match(reply, /do not send it again yet/);
-  assert.doesNotMatch(reply, /try again in a moment/);
-  // Nothing is lost: once they have checked, a second confirmation places it.
-  assert.equal(sessions.get(PHONE).cart.length, 1);
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
-  assert.equal(createdOrders.length, 1);
-});
-
 test('an item that sold out after the summary is taken off and the order is shown again, not placed', async () => {
   Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), {
     cart: [
@@ -1279,12 +1266,12 @@ test('an item that sold out after the summary is taken off and the order is show
   cola.isOutOfStock = true;
   mdawra.clearCache('menu');
   try {
-    await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
-    const back = sentTexts(calls).at(-1).text;
+    await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+    const back = sentMessages(calls).at(-1).text;
     assert.match(back, /^Some items in your cart are no longer available and were left out\.\n\nPlease check your order:\n1\. 2 × Chicken Shawarma \(Garlic\) — 3\.000 KWD\nSubtotal: 3\.000 KWD/);
     assert.equal(createdOrders.length, 0);
     assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
-    await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+    await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
     assert.deepEqual(createdOrders[0].items, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
   } finally {
     delete cola.isOutOfStock;
@@ -1348,7 +1335,7 @@ test('a map pin sent after the summary brings the summary again before anything 
   await handleInbound({ phone: PHONE, location: { lat: 29.33, lng: 48.07, label: null } });
   assert.match(sentMessages(calls).at(-1).text, /Please check your order:[\s\S]*\(map pin received\)/);
   assert.equal(createdOrders.length, 0);
-  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders[0].deliveryLat, 29.33);
 });
 
@@ -1585,5 +1572,338 @@ test('when the restaurant phone is the number the bot answers on, the customer i
     wa.noteOwnNumber('+1 555 000 0000');
     config.kitchen.whatsappNumber = team;
     delete settings.contactPhone;
+  }
+});
+
+// ---- Checkout integrity: the yes belongs to one exact summary ----
+
+const lastTo = (phone = PHONE) => sentMessages(calls).filter((m) => m.to === phone).at(-1);
+const buttonIds = (message) => message.body.interactive.action.buttons.map((b) => b.reply.id);
+/** Stands in for the website on POST /orders; everything else goes to the usual mock. Returns a restore function. */
+const onOrderPost = (answer) => {
+  const mocked = globalThis.fetch;
+  globalThis.fetch = (url, init = {}) => (String(url).endsWith('/orders') && init.method === 'POST' ? answer(init, () => mocked(url, init)) : mocked(url, init));
+  return () => {
+    globalThis.fetch = mocked;
+  };
+};
+const quietly = async (run) => {
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    return await run();
+  } finally {
+    console.error = realError;
+  }
+};
+
+test('a button under an older summary neither places the order nor undoes the newer summary', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  await openReview();
+  const oldConfirm = confirmId();
+  const oldChange = changeId();
+  modelTurns.push(turn('en', 'I added a Cola.', { add: [{ item: 2, quantity: 1, options: [] }] }));
+  await handleInbound({ phone: PHONE, text: 'add a cola' });
+  assert.equal(sessions.get(PHONE).review, null, 'the order changed, so the first summary no longer counts');
+
+  await handleInbound({ phone: PHONE, replyId: oldConfirm, text: 'Confirm order' });
+  assert.equal(createdOrders.length, 0);
+  const current = confirmId();
+  assert.notEqual(current, oldConfirm);
+  assert.match(lastTo().text, /^That button belongs to an earlier summary\. Here is your order as it stands now:\n\nPlease check your order:\n1\. 2 × Chicken Shawarma \(Garlic\) — 3\.000 KWD\n2\. 1 × Cola — 0\.500 KWD/);
+  assert.deepEqual(buttonIds(lastTo()), [current, changeId()]);
+
+  // The old Change button, and a button from before buttons carried an id: the newer summary stays as it is.
+  await handleInbound({ phone: PHONE, replyId: oldChange, text: 'Change something' });
+  assert.equal(confirmId(), current);
+  await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+  assert.equal(confirmId(), current);
+  await handleInbound({ phone: PHONE, replyId: 'order:change', text: 'Change something' });
+  assert.equal(confirmId(), current);
+  assert.equal(createdOrders.length, 0);
+
+  await handleInbound({ phone: PHONE, replyId: current, text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+  assert.deepEqual(createdOrders[0].items.map((i) => i.menuItemId), ['item-shawarma', 'item-cola']);
+});
+
+test('only a plain yes right after the summary places the order; the agent can bring the summary back but never place it', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  await openReview();
+  const button = confirmId();
+
+  // Not a plain yes: the agent answers, nothing is placed.
+  modelTurns.push(turn('en', 'About 35 minutes.'));
+  await handleInbound({ phone: PHONE, text: 'ok how long will it take?' });
+  assert.equal(createdOrders.length, 0);
+
+  // This yes answers "about 35 minutes", not the summary. The agent is asked, and its "place_order" only brings
+  // the summary back (the same one: nothing changed, so its buttons stay good).
+  modelTurns.push(turn('en', 'Placing your order now!', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'yes' });
+  assert.equal(createdOrders.length, 0);
+  assert.match(lastTo().text, /^Please check your order:/);
+  assert.equal(confirmId(), button);
+
+  modelTurns.push(turn('en', 'Done, your order is placed!', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'yes but can I pay by card at the door?' });
+  assert.equal(createdOrders.length, 0, 'whatever the model answers, it places nothing');
+
+  // A spoken yes in Arabic, right after the summary: placed without asking the model.
+  transcript = 'إي أكد الطلب';
+  await handleInbound({ phone: PHONE, audioId: 'media-1', mimeType: 'audio/ogg' });
+  assert.equal(createdOrders.length, 1);
+  assert.equal(modelTurns.length, 0);
+  assert.match(sentTexts(calls).filter((m) => m.to === PHONE).at(-1).text, /تم تأكيد الطلب MD-1001/);
+});
+
+test('a price or a fee that changed since the summary: nothing is placed, and the new summary needs a new yes', async () => {
+  zones = [ZONE('Salmiya', 'السالمية')];
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  await openReview();
+  const first = confirmId();
+  assert.match(lastTo().text, /Delivery fee: 0\.500 KWD[\s\S]*\nTotal: 3\.500 KWD\n/);
+  assert.equal(sessions.get(PHONE).review.terms.total, 3.5);
+
+  // The area's delivery fee goes up before the customer answers.
+  zones = [ZONE('Salmiya', 'السالمية', { deliveryFee: 0.75 })];
+  mdawra.clearCache('zones');
+  await handleInbound({ phone: PHONE, text: 'yes' });
+  assert.equal(createdOrders.length, 0);
+  assert.match(lastTo().text, /^Something in your order changed since the summary[^\n]*\n\nPlease check your order:[\s\S]*Delivery fee: 0\.750 KWD[\s\S]*\nTotal: 3\.750 KWD\n/);
+  const second = confirmId();
+  assert.notEqual(second, first);
+  assert.deepEqual(buttonIds(lastTo()), [second, changeId()]);
+
+  // Then an item's price changes: the second summary's button places nothing either.
+  const shawarma = menu[0].items[0];
+  shawarma.price = '1.750';
+  mdawra.clearCache('menu');
+  try {
+    await handleInbound({ phone: PHONE, replyId: second, text: 'Confirm order' });
+    assert.equal(createdOrders.length, 0);
+    assert.match(lastTo().text, /^Something in your order changed[\s\S]*2 × Chicken Shawarma \(Garlic\) — 3\.500 KWD[\s\S]*\nTotal: 4\.250 KWD\n/);
+    await handleInbound({ phone: PHONE, replyId: first, text: 'Confirm order' });
+    assert.equal(createdOrders.length, 0);
+    await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+    assert.equal(createdOrders.length, 1);
+    assert.equal(checkouts.list()[0].terms.total, 4.25);
+  } finally {
+    shawarma.price = '1.500';
+    mdawra.clearCache('menu');
+  }
+});
+
+test('a summary that waited too long is shown again before it can be confirmed', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  await openReview();
+  const old = confirmId();
+  sessions.get(PHONE).review.createdAt -= 31 * 60 * 1000;
+  await handleInbound({ phone: PHONE, replyId: old, text: 'Confirm order' });
+  assert.equal(createdOrders.length, 0);
+  assert.notEqual(confirmId(), old);
+  assert.match(lastTo().text, /^That button belongs to an earlier summary/);
+  await handleInbound({ phone: PHONE, text: 'yes' });
+  assert.equal(createdOrders.length, 1);
+});
+
+// ---- No second order while the outcome of the first is unknown ----
+
+test('when the website does not answer an order in time, nothing is sent a second time until its outcome is known', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  await openReview();
+  const button = confirmId();
+  const posted = [];
+  const restore = onOrderPost((init) => {
+    posted.push(init);
+    return Promise.reject(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }));
+  });
+  let attempt;
+  try {
+    await quietly(() => handleInbound({ phone: PHONE, replyId: button, text: 'Confirm order' }));
+    const reply = sentTexts(calls).filter((m) => m.to === PHONE).at(-1).text;
+    assert.match(reply, /cannot tell yet whether your order went through/);
+    assert.match(reply, /do not send it again/);
+    assert.doesNotMatch(reply, /try again|reply "confirm"/);
+
+    // The attempt and its key were recorded before the request went out, and the key travelled with it.
+    [attempt] = checkouts.uncertain();
+    assert.equal(attempt.phone, PHONE);
+    assert.equal(attempt.terms.total, 4);
+    assert.equal(posted[0].headers['Idempotency-Key'], attempt.key);
+    assert.equal(JSON.parse(posted[0].body).clientReference, attempt.key);
+    assert.match(sentTexts(calls).filter((m) => m.to === KITCHEN).at(-1).text, /^CHECK NEEDED: the website did not answer when Sara \(96550001111\) placed a WhatsApp order of 4\.000 KWD/);
+    assert.equal(sessions.get(PHONE).cart.length, 1, 'the order is still in the chat');
+
+    // The same button again, and asking the agent to place it: no second request goes out.
+    await handleInbound({ phone: PHONE, replyId: button, text: 'Confirm order' });
+    assert.match(sentTexts(calls).at(-1).text, /^I am still checking whether your earlier order went through, so I cannot take another one yet/);
+    modelTurns.push(turn('en', 'Placing it now!', { action: 'place_order' }));
+    await handleInbound({ phone: PHONE, text: 'yes' });
+    assert.match(sentTexts(calls).at(-1).text, /^I am still checking whether your earlier order went through/);
+    assert.equal(sessions.get(PHONE).review, null);
+    assert.equal(posted.length, 1);
+  } finally {
+    restore();
+  }
+
+  // The website cannot be asked about the order, so it is held (three hours for an order paid on delivery),
+  // then let go: the customer is told and can order again, with a new summary, a new yes and a new key.
+  await reconcileOnce({ now: Date.now() + 60 * 60 * 1000 });
+  assert.equal(checkouts.uncertain().length, 1);
+  await reconcileOnce({ now: Date.now() + 181 * 60 * 1000 });
+  assert.equal(checkouts.uncertain().length, 0);
+  assert.match(sentTexts(calls).at(-1).text, /^I could not confirm your earlier order\./);
+  await openReview();
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+  assert.notEqual(createdOrders[0].clientReference, attempt.key);
+});
+
+test('what counts as "maybe placed": a 5xx, a gateway page, an answer that is not an order. A clear refusal does not', async () => {
+  const answers = [
+    () => new Response(JSON.stringify({ error: 'Something went wrong. Please try again.' }), { status: 500 }),
+    () => new Response('<html>502 Bad Gateway</html>', { status: 502 }),
+    () => new Response('<html>starting up</html>', { status: 200 }),
+    () => new Response(JSON.stringify({ ok: true }), { status: 201 }),
+    () => new Response(JSON.stringify({ error: 'Request Timeout' }), { status: 408 }),
+    () => Promise.reject(new TypeError('fetch failed')),
+  ];
+  for (const answer of answers) {
+    sessions.clearAll();
+    checkouts.clearAll();
+    Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+    await openReview();
+    const restore = onOrderPost(() => Promise.resolve(answer()));
+    try {
+      await quietly(() => handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' }));
+    } finally {
+      restore();
+    }
+    assert.equal(checkouts.uncertain().length, 1);
+    assert.match(sentTexts(calls).at(-1).text, /cannot tell yet whether your order went through/);
+  }
+
+  // The website's own "no" is certain: nothing was placed, nothing is held, and the customer can confirm again.
+  sessions.clearAll();
+  checkouts.clearAll();
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  await openReview();
+  const restore = onOrderPost(() => Promise.resolve(new Response(JSON.stringify({ error: 'The restaurant is currently closed for orders' }), { status: 409 })));
+  try {
+    await quietly(() => handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' }));
+  } finally {
+    restore();
+  }
+  assert.equal(sentTexts(calls).at(-1).text, 'The restaurant is currently closed for orders');
+  assert.equal(checkouts.uncertain().length, 0);
+  await openReview();
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+});
+
+test('with an idempotent website, an uncertain order is sent again with the same key and the customer gets the confirmation', async () => {
+  config.mdawra.idempotentOrders = true;
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  await openReview();
+  const keys = [];
+  let down = true;
+  const restore = onOrderPost((init, pass) => {
+    keys.push(init.headers['Idempotency-Key']);
+    return down ? Promise.reject(new TypeError('fetch failed')) : pass();
+  });
+  try {
+    await quietly(() => handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' }));
+    assert.equal(checkouts.uncertain().length, 1);
+    await reconcileOnce({ now: Date.now() + 30 * 1000 });
+    assert.equal(keys.length, 1, 'not before a minute has passed');
+    await quietly(() => reconcileOnce({ now: Date.now() + 61 * 1000 }));
+    assert.equal(keys.length, 2, 'still down: tried, and still uncertain');
+    assert.equal(checkouts.uncertain().length, 1);
+    down = false;
+    await reconcileOnce({ now: Date.now() + 10 * 60 * 1000 });
+    assert.deepEqual(new Set(keys).size, 1, 'every try carries the same key');
+    assert.equal(keys.length, 3);
+  } finally {
+    restore();
+    config.mdawra.idempotentOrders = false;
+  }
+  assert.equal(checkouts.uncertain().length, 0);
+  assert.match(sentTexts(calls).filter((m) => m.to === PHONE).at(-1).text, /^Order MD-1001 is confirmed/);
+  assert.match(sentTexts(calls).filter((m) => m.to === KITCHEN).at(-1).text, /^New WhatsApp order MD-1001/);
+  assert.deepEqual(sessions.get(PHONE).cart, []);
+  assert.equal(orders.get('order-1').paid, true);
+});
+
+test('the team settles an uncertain order by hand: it is in the dashboard, or it is not', async () => {
+  const timeOut = async () => {
+    Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+    await openReview();
+    const restore = onOrderPost(() => Promise.reject(Object.assign(new Error('timeout'), { name: 'TimeoutError' })));
+    try {
+      await quietly(() => handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' }));
+    } finally {
+      restore();
+    }
+    return checkouts.uncertain()[0];
+  };
+  let attempt = await timeOut();
+  assert.equal(await resolveCheckout('no-such-key', { placed: false }), null);
+  await resolveCheckout(attempt.key, { placed: false });
+  assert.equal(sentTexts(calls).at(-1).text, 'Your earlier order did not go through and nothing was charged. Your items are still in your cart: send "my order" to see it again.');
+  assert.equal(checkouts.uncertain().length, 0);
+  assert.equal(sessions.get(PHONE).cart.length, 1);
+
+  attempt = await timeOut();
+  await resolveCheckout(attempt.key, { placed: true, orderId: 'order-1' });
+  assert.match(sentTexts(calls).filter((m) => m.to === PHONE).at(-1).text, /^Order MD-1001 is confirmed/);
+  assert.match(sentTexts(calls).filter((m) => m.to === KITCHEN).at(-1).text, /^New WhatsApp order MD-1001[\s\S]*Sara — 96550001111/);
+  assert.deepEqual(sessions.get(PHONE).cart, []);
+  assert.equal(createdOrders.length, 0, 'settled without sending the order again');
+});
+
+// ---- Online payment fails safely ----
+
+test('a payment link that cannot be made leaves the order unpaid and the kitchen unnotified; it never becomes cash', async () => {
+  const before = { provider: config.payment.provider, key: config.payment.myfatoorah.apiKey };
+  config.payment.provider = 'myfatoorah';
+  config.payment.myfatoorah.apiKey = 'mf-key';
+  let gatewayUp = false;
+  const mocked = globalThis.fetch;
+  globalThis.fetch = (url, init) => {
+    if (!String(url).includes('/v2/SendPayment')) return mocked(url, init);
+    return Promise.resolve(
+      gatewayUp
+        ? new Response(JSON.stringify({ IsSuccess: true, Data: { InvoiceURL: 'https://pay.mf.test/inv/77', InvoiceId: 77 } }), { status: 200 })
+        : new Response(JSON.stringify({ IsSuccess: false, Message: 'gateway down' }), { status: 500 }),
+    );
+  };
+  const kitchen = () => sentTexts(calls).filter((m) => m.to === KITCHEN);
+  try {
+    Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { paymentMethod: 'ONLINE' });
+    await openReview();
+    await quietly(() => handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' }));
+    assert.equal(createdOrders[0].paymentMethod, 'KNET');
+    assert.equal(sentTexts(calls).at(-1).text, 'Order MD-1001 is reserved, but the payment link could not be made just now. It is not confirmed yet and nothing was charged. Send "link" in a moment and I will try again.');
+    const entry = orders.get('order-1');
+    assert.deepEqual([entry.paymentMethod, entry.paid, entry.paymentUrl], ['ONLINE', false, null]);
+    assert.equal(kitchen().length, 0);
+
+    await quietly(() => handleInbound({ phone: PHONE, text: 'link' }));
+    assert.match(sentTexts(calls).at(-1).text, /payment link could not be made just now/);
+    assert.equal(orders.get('order-1').paymentMethod, 'ONLINE');
+
+    gatewayUp = true;
+    await handleInbound({ phone: PHONE, text: 'link' });
+    assert.match(sentTexts(calls).at(-1).text, /https:\/\/pay\.mf\.test\/inv\/77/);
+    assert.equal(kitchen().length, 0, 'a link is not a payment');
+
+    // Only the payment itself (checked with the gateway by the callback) releases the order to the kitchen.
+    await orders.markPaid(orders.byPaymentReference('77'));
+    assert.match(kitchen()[0].text, /^New WhatsApp order MD-1001[\s\S]*PAID online — start preparing\.$/);
+  } finally {
+    globalThis.fetch = mocked;
+    config.payment.provider = before.provider;
+    config.payment.myfatoorah.apiKey = before.key;
   }
 });

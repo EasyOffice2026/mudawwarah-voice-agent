@@ -26,6 +26,8 @@ const request = async (path, init = {}, timeoutMs = TIMEOUT_MS) => {
   if (!response.ok) {
     const error = new Error(body?.error || body?.message || `Mdawra API ${path} failed with status ${response.status}`);
     error.status = response.status;
+    // Whether the website itself answered (its errors are JSON) or something in front of it did (a gateway page).
+    error.fromWebsite = body !== null;
     throw error;
   }
   // "200" with a page that is not JSON (a host's "starting up" page) is an outage, not an answer.
@@ -107,6 +109,33 @@ export const getZones = () => cached('zones', () => request('/zones'));
 /** Promo codes running right now (code, type, value, minimum order), as the website's offer strip shows them. */
 export const getPromotions = () => cached('promotions', () => request('/promotions'));
 
-export const createOrder = (payload) => request('/orders', { method: 'POST', body: JSON.stringify(payload) }, ORDER_TIMEOUT_MS);
+/**
+ * Places an order. The idempotency key travels as a header and as `clientReference`, the same on every try of the
+ * same order. The website ignores both today (README, "What the website still needs"), so nothing here relies on
+ * them: see `orderFailure` for what happens when the answer is not clear.
+ */
+export const createOrder = (payload, { idempotencyKey } = {}) =>
+  request(
+    '/orders',
+    { method: 'POST', headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}, body: JSON.stringify(idempotencyKey ? { ...payload, clientReference: idempotencyKey } : payload) },
+    ORDER_TIMEOUT_MS,
+  );
+
+/** An answer to POST /orders that really is an order: an id, a number and a total. */
+export const isOrder = (body) => Boolean(body && typeof body === 'object' && body.id && body.orderNumber && body.total !== null && body.total !== '' && Number.isFinite(Number(body.total)));
+
+/**
+ * What a failed POST /orders means for the order:
+ * - 'rejected': the website said no (4xx): nothing was placed. A 408 is a timeout by another name, so not this.
+ * - 'payment_page_down': the website made the order, could not open its payment page and cancelled it (its own 502).
+ * - 'uncertain': anything else (no answer in time, a dropped connection, a gateway error, a 5xx, an answer that
+ *   is not an order). The order may exist, so it is never simply sent again.
+ */
+export const orderFailure = (error) => {
+  const status = Number(error?.status);
+  if (status === 502 && error.fromWebsite && /payment page could not be opened/i.test(error.message || '')) return 'payment_page_down';
+  if (status >= 400 && status < 500 && status !== 408) return 'rejected';
+  return 'uncertain';
+};
 
 export const trackOrder = (id) => request(`/orders/track/${id}`);

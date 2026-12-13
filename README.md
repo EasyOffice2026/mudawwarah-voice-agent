@@ -13,8 +13,8 @@ It runs next to the existing Mdawra ordering platform and talks to it only throu
 | Menu | "Menu" sends the best menu the number can show, in this order: Meta's catalogue (photos and a cart inside WhatsApp; needs `WHATSAPP_CATALOG_ID`: a catalogue in Commerce Manager, filled from the feed `/catalog/feed.csv` and connected to the number's WhatsApp account. A menu of up to 30 items is one message with its categories; a longer one is a single "View catalog" button that opens every item, because one product message stops at 30 items); the menu page (photos and a cart, but a link, so WhatsApp opens it in the phone's browser: Meta has no setting for opening it inside the chat); the order form (needs a form Meta lets the account send); and the menu in the chat: every category with its items and prices as text, then a "Categories" list for tapping an item, which sends its photo and adds it. The last one needs nothing from Meta and never leaves WhatsApp, and it is also what the customer gets when Meta refuses the catalogue or the form. To keep the menu inside WhatsApp before Meta approves the catalogue, set `MENU_PAGE=false`. A dish the website lists twice (a second item with the same English name and price, as in "Picks for you") is shown once on WhatsApp, in its own category; the website is not changed. |
 | Order details | Name, delivery/pickup, Kuwait address (area, block, street, building), payment method — collected conversationally, one or two questions at a time. A WhatsApp location pin is accepted: it is sent to Mdawra as `deliveryLat`/`deliveryLng` and to the kitchen as a Google Maps link. Stickers and files get a short "text, voice or location" reply. An area written one letter off its name on the website ("Sabah Al Ahmed", "Salmia") is still that area; "which areas do you deliver to?" gets the whole list from the website, by branch. |
 | Promo codes | A code the customer gives is checked against the codes running on the website (`/promotions`) and confirmed or refused in fixed words, never by the model. The summary shows what it takes off; a code below its minimum order is explained and left out. The website prices the real order. `PROMO_CODES=false` turns this off. |
-| Finalise | The system shows the exact order from the real cart (items, discount, delivery fee, address, notes, payment and the **total**, worked out the way the website charges it, including an area's per-block delivery fee) with **Confirm order** / **Change something** buttons. Only a confirmation (button or "yes") creates it through the Mdawra API (`channel: WHATSAPP`); any change after the review triggers a new review. |
-| Payment | With `PAYMENT_PROVIDER=website` (how the restaurant is paid today) the order is placed through the website, which answers with its own payment page for that order (Tap: KNET / cards / Apple Pay). That link is sent in the chat; the website keeps the order from the kitchen until it is paid, and so does this service. Only the ways to pay the restaurant has switched on are offered, and nothing falls back to cash. A MyFatoorah link made here (`myfatoorah`) and cash / card on delivery are also supported. |
+| Finalise | The system shows the exact order from the real cart (items, discount, delivery fee, address, notes, payment and the **total**, worked out the way the website charges it, including an area's per-block delivery fee) with **Confirm order** / **Change something** buttons. Each summary has its own id, and what it showed (items, quantities, options, prices, fees, discount, total, where it goes, how it is paid) is kept with it. The buttons carry that id: a button under an older summary places nothing and leaves the newer summary as it is. A typed or spoken yes ("yes", "confirm", "نعم", "أكد"…) counts only as the direct answer to a summary: after any other reply, or with anything else in the message ("yes but…"), it goes to the agent, which can show the summary again but can never place an order. Before the order is sent everything is worked out again from the website; if a price, a fee, a discount or the total differs from the summary, nothing is sent and the new summary is shown with new buttons. A summary can be confirmed for `REVIEW_TTL_MINUTES` (30). The order is created through the Mdawra API (`channel: WHATSAPP`). |
+| Payment | With `PAYMENT_PROVIDER=website` (how the restaurant is paid today) the order is placed through the website, which answers with its own payment page for that order (Tap: KNET / cards / Apple Pay). That link is sent in the chat; the website keeps the order from the kitchen until it is paid, and so does this service. Only the ways to pay the restaurant has switched on are offered, and nothing falls back to cash: an online order with no usable payment page (and no `paymentStatus: PAID` from the website) is not confirmed to the customer, the kitchen gets no order notice, and the team is told to check it. The website's answer is also compared with the total the customer agreed to; a difference is told to the customer and the team. A MyFatoorah link made here (`myfatoorah`) and cash / card on delivery are also supported. When MyFatoorah cannot make the link, the order stays an unpaid online order ("link" tries again); the kitchen is told only after the gateway confirms the payment. |
 | Kitchen | The order appears in the Mdawra admin orders panel as usual; optionally a summary is also sent to `KITCHEN_WHATSAPP_NUMBER`. |
 | Team | "Talk to our team", a complaint or "order not received" alerts `KITCHEN_WHATSAPP_NUMBER`. Without that number nobody is alerted, so the customer is given the restaurant's phone (`contactPhone` in the website settings) instead of "someone will get back to you". When that phone is the number the bot itself answers on, the message says a normal phone call is meant (tapped in WhatsApp, the number would call the bot). |
 | Foreign numbers | The website takes orders for Kuwait mobile numbers only. A customer writing from a foreign WhatsApp number is asked for a Kuwait mobile; the order carries it, and the WhatsApp number goes in the order notes. |
@@ -22,7 +22,7 @@ It runs next to the existing Mdawra ordering platform and talks to it only throu
 | Receipt | On delivery (or ready-for-pickup) the customer gets Yes/No buttons to confirm receipt; a "not received" answer alerts the kitchen immediately. |
 | Feedback | 1–5 rating (typed, spoken or as stars), then free-text comments on the food, delivery and service. A customer who orders again instead of answering is served: only a short answer that is a rating counts as one, they are reminded once, and a tap or a cart ends the questions. Stored in `DATA_DIR/feedback.json`, forwarded to the kitchen number, and available at `GET /feedback` (Bearer `ADMIN_TOKEN`). |
 | Menu changes | An item that sells out or leaves the menu while it is in a cart is taken off, the customer is told, and the order is shown again before anything is placed. An item that needs a choice (a required sauce or size) is never put in the cart without it, whichever way it was picked. |
-| Slow or silent website | Menu, settings, areas and codes are kept for `MENU_CACHE_SECONDS` and the last copy is used while the website does not answer. An order is given two minutes; if the website still has not answered, the customer is told the order could not be confirmed and to check before sending it again, never "try again" (it may have gone through). |
+| Slow or silent website | Menu, settings, areas and codes are kept for `MENU_CACHE_SECONDS` and the last copy is used while the website does not answer. An order is given two minutes; if the website still has not answered, the order may or may not exist, and it is never sent a second time on a guess: see "Orders the website did not answer" below. |
 
 Replies are sent as text. Set `VOICE_REPLIES=true` to also answer voice notes with a spoken voice note (OpenAI TTS, OGG/Opus).
 
@@ -50,12 +50,46 @@ npm test
 | `BRANCH_LOCATIONS` | Corrects where a pickup branch is without a code change: `Branch name=location`, several separated by `\|`. The name is the branch's English name on the website. `lat,lng`, or the long address of the branch's Google Maps page (its `!3d…!4d…` position is used), is sent as a WhatsApp map pin under the branch's own name; any other https link is sent as a link. Without an entry the built-in link for the branch is used, or a Google Maps search for its address. |
 | `PROMO_CODES` | `false` stops promo codes being taken on WhatsApp (default: on, using the website's running codes). |
 | `ORDER_POLL_SECONDS` | How often order status is checked (default 30). |
-| `DATA_DIR` | Directory for `sessions.json`, `orders.json`, `feedback.json` so a restart loses nothing. |
-| `ADMIN_TOKEN` | Protects `GET /feedback`. |
+| `DATA_DIR` | Directory for `sessions.json`, `orders.json`, `checkouts.json`, `feedback.json` so a restart loses nothing. |
+| `ADMIN_TOKEN` | Protects `GET /feedback`, `GET /complaints`, `GET /checkouts` and `POST /checkouts/:key/resolve`. |
+| `REVIEW_TTL_MINUTES` | How long an order summary can be confirmed (default 30). |
+| `CHECKOUT_HOLD_MINUTES`, `CHECKOUT_HOLD_ON_DELIVERY_MINUTES` | How long an order the website did not answer blocks that customer's next order: 15 minutes when it would be paid on the website's payment page, 180 when it is paid on delivery. |
+| `MDAWRA_IDEMPOTENT_ORDERS` | `true` only after the website honours `Idempotency-Key` (it does not today): unanswered orders are then sent again with the same key. |
 | `MESSAGES_PER_HOUR`, `MAX_VOICE_KB` | Cost guards (defaults 60 and 1024). A number that sends more than 60 messages in an hour gets one "pausing" notice, and its further messages are dropped without any OpenAI call until the hour has room. A voice note over 1 MB (about eight minutes) is not transcribed; the customer is asked for a shorter one. Also set a monthly spend limit in the OpenAI dashboard: these guard one number, not the whole bill. |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_ORDER_FLOW_ID`, `WHATSAPP_ORDER_FLOW_MODE` | The WhatsApp order form (`npm run flow:sync`); `draft` mode until Meta allows publishing. |
 | `WHATSAPP_CATALOG_ID`, `WHATSAPP_CATALOG_TOKEN`, `CATALOG_SITE_URL` | The WhatsApp catalogue (`npm run catalog:sync`). |
 | `MENU_PAGE`, `MENU_LINK_SECRET` | The web menu page sent as a link in the chat (photos, quantities, each item's sauces and extras, cart); needs an https `PUBLIC_URL`. The link opens the phone's browser. `MENU_PAGE=false` keeps the menu inside WhatsApp: the whole menu as text plus the category list (see "Menu" above). |
+
+## Orders the website did not answer
+
+Before an order is sent, the attempt is written to `DATA_DIR/checkouts.json` with its own key (a UUID), the order as it will be sent and the summary the customer agreed to. The key goes with the request as the `Idempotency-Key` header and as `clientReference` in the body.
+
+| The website answers | What it means | What happens |
+| --- | --- | --- |
+| 201 with an order | Placed | The customer gets the confirmation or the payment link. |
+| 4xx with its own message | Not placed | The customer gets the message and can confirm again. |
+| 502 "The payment page could not be opened" | Not placed (the website cancelled it) | The summary comes back with new buttons. |
+| No answer in time, a dropped connection, 5xx, a gateway page, a 2xx that is not an order | **Unknown** | The customer is told not to send it again. The team number gets "CHECK NEEDED" with the customer, the total and the key. No other order is sent for that customer while this one is open: the button, a typed yes and the agent all get "still checking". |
+
+An unknown order ends in one of three ways:
+
+1. **The team settles it** after looking in the dashboard: `GET /checkouts` lists the open ones; `POST /checkouts/<key>/resolve` with `{"placed": true, "orderId": "<id>"}` sends the customer the confirmation and starts the status messages, `{"placed": false}` tells the customer it did not go through. Both need `Authorization: Bearer <ADMIN_TOKEN>`.
+2. **The website is idempotent** (`MDAWRA_IDEMPOTENT_ORDERS=true`): the same request with the same key is sent again after 1, 2, 4 and 8 minutes until the website answers.
+3. **The hold runs out** (`CHECKOUT_HOLD_MINUTES`, `CHECKOUT_HOLD_ON_DELIVERY_MINUTES`): the customer is told the order could not be confirmed and may order again, which needs a new summary and a new yes.
+
+The website today has no idempotency key and no way to look an order up by a reference, so only 1 and 3 work. With 3 a duplicate is still possible if the first order did go through; the hold is long for orders paid on delivery (they go straight to the kitchen) and short for orders paid on the website's page (unpaid, they never reach the kitchen).
+
+### What the website needs for this to be certain
+
+These are changes to the website's backend (`POST /orders` and the tracking route), not to this service:
+
+| Change | Why |
+| --- | --- |
+| Honour `Idempotency-Key` on `POST /orders`: a repeated key answers with the first order (same status and body, including `paymentUrl`) and creates nothing | An unanswered order can be sent again safely. Then set `MDAWRA_IDEMPOTENT_ORDERS=true`. |
+| Store `clientReference` on the order and add `GET /orders/by-reference/:clientReference` (authenticated for this service) | "Did my order go through?" gets a yes or no without sending anything. |
+| Accept `expectedTotal` (and reject with 409 and the new total when it differs) | The price check and the order become one step; today the summary is checked just before sending and the answer just after. |
+| Add `paymentStatus` and `paymentUrl` to `GET /orders/track/:id` | Payment is read directly (today "paid" is inferred from the order leaving PENDING), and a lost payment link can be sent again. |
+| Answer a payment-page failure with a code (`{"code": "PAYMENT_PAGE_UNAVAILABLE"}`) | Today the 502 is recognised by its wording. |
 
 ## Deploy
 
@@ -93,7 +127,7 @@ Before the call: the number must not be in use in the WhatsApp or WhatsApp Busin
 
 ```
 src/
-  app.js       Express app: webhook, payment callback, feedback API
+  app.js       Express app: webhook, payment callback, feedback and uncertain-order API
   index.js     Entry point (listen + start order polling)
   flow.js      One inbound message → transcription → agent → order / after-sales
   agent.js     Catalogue, strict response schema, prompt, cart/detail validation
@@ -103,6 +137,8 @@ src/
   openai.js    Transcription / chat completions / TTS
   whatsapp.js  Meta Graph API client + webhook helpers
   sessions.js  Per-customer conversation state
+  checkouts.js Checkout attempts and their idempotency keys, written before each order is sent
+  consent.js   What counts as a plain yes to an order summary (English and Arabic)
   copy.js      Bilingual system messages
   config.js    Every environment variable, with its default
   branches.js  Pickup branches, opening hours and delivery zones from the website

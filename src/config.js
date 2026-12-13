@@ -23,6 +23,16 @@ export const config = {
     apiUrl: (process.env.MDAWRA_API_URL || 'http://localhost:4000/api').replace(/\/$/, ''),
     tenant: process.env.MDAWRA_TENANT || 'mdawra',
     cacheSeconds: Number(process.env.MENU_CACHE_SECONDS || 120),
+    // true only once the website answers a repeated Idempotency-Key with the first order instead of making a
+    // second one (it does not today): an order whose outcome is unknown is then sent again with the same key.
+    idempotentOrders: process.env.MDAWRA_IDEMPOTENT_ORDERS === 'true',
+  },
+  checkout: {
+    // How long an order summary can be confirmed; after that it is shown again with current prices.
+    reviewTtlMinutes: Number(process.env.REVIEW_TTL_MINUTES || 30),
+    // How long an order whose outcome is unknown blocks the customer's next one (see checkouts.js, holdMs).
+    holdMinutes: Number(process.env.CHECKOUT_HOLD_MINUTES || 15),
+    holdOnDeliveryMinutes: Number(process.env.CHECKOUT_HOLD_ON_DELIVERY_MINUTES || 180),
   },
   whatsapp: {
     apiVersion: process.env.WHATSAPP_API_VERSION || 'v21.0',

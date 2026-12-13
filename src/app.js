@@ -4,7 +4,8 @@ import { checkKey } from './openai.js';
 import * as wa from './whatsapp.js';
 import * as orders from './orders.js';
 import * as payment from './payment.js';
-import { handleInbound } from './flow.js';
+import { handleInbound, resolveCheckout } from './flow.js';
+import * as checkouts from './checkouts.js';
 import * as mdawra from './mdawra.js';
 import * as sessions from './sessions.js';
 import { catalogFeedCsv } from './catalog.js';
@@ -130,6 +131,22 @@ app.get('/feedback', requireAdmin, (_req, res) => res.json(orders.listFeedback()
 
 // Complaints customers logged from the WhatsApp menu or by describing a problem, newest first.
 app.get('/complaints', requireAdmin, (_req, res) => res.json(orders.listComplaints()));
+
+// Orders whose outcome is unknown (the website did not answer clearly), and settling one by hand after looking in
+// the dashboard: { "placed": true, "orderId": "<id from the dashboard>" } or { "placed": false }.
+const attemptView = (a) => ({ key: a.key, state: a.state, phone: a.phone, customer: a.payload?.customerName, total: a.terms?.total, reason: a.reason, tries: a.tries, createdAt: new Date(a.createdAt).toISOString(), orderNumber: a.orderNumber });
+app.get('/checkouts', requireAdmin, (req, res) => res.json((req.query.all === 'true' ? checkouts.list() : checkouts.uncertain()).map(attemptView)));
+app.post('/checkouts/:key/resolve', requireAdmin, async (req, res) => {
+  const placed = req.body?.placed === true;
+  if (req.body?.placed !== true && req.body?.placed !== false) return res.status(400).json({ error: 'placed must be true or false' });
+  if (placed && !req.body?.orderId) return res.status(400).json({ error: 'orderId is required when placed is true' });
+  try {
+    const attempt = await resolveCheckout(req.params.key, { placed, orderId: String(req.body?.orderId || '') });
+    return attempt ? res.json(attemptView(attempt)) : res.status(404).json({ error: 'no uncertain order with this key' });
+  } catch (error) {
+    return res.status(error.status === 404 ? 404 : 502).json({ error: error.status === 404 ? 'the website has no order with this id' : 'the website could not be reached' });
+  }
+});
 
 // The web menu page a customer opens from the chat. The link is signed for their number and expires.
 const expiredPage = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><body style="font-family:system-ui,sans-serif;text-align:center;padding:3rem 1.5rem"><h2>This link has expired · انتهت صلاحية الرابط</h2><p>Type "menu" in WhatsApp to get a new one.<br>اكتب "منيو" في الواتساب عشان يوصلك رابط جديد.</p></body>';
