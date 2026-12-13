@@ -96,6 +96,9 @@ const dictionary = {
     aiUnavailable: 'Our ordering assistant is offline for a moment — please try again shortly.',
     closed: (hours) => `We are closed right now.${hours ? ` Working hours: ${hours}.` : ''} You can still tell me what you would like and order once we open.`,
     minimumOrder: (min) => `The minimum order is ${money(min)} — shall I add something else?`,
+    // Said once, when the delivery area becomes known. fee null = the area charges by block and the block is not known yet.
+    deliveryTerms: (area, fee, min) =>
+      `Delivery to ${area}: ${fee === null ? 'the fee depends on your block, so I will show it once I have your block' : `fee ${money(fee)}`}${min > 0 ? `, minimum order ${money(min)}` : ''}.`,
     orderPlaced: (number, total, items) =>
       `Order ${number} is confirmed.${items ? `\n${items}` : ''}\nTotal: ${money(total)}. The kitchen has it and I will keep you posted here.`,
     payNow: (number, total, link, items) =>
@@ -286,6 +289,8 @@ const dictionary = {
     aiUnavailable: 'مساعد الطلبات غير متاح للحظات — جرّب مرة ثانية بعد قليل.',
     closed: (hours) => `المطعم مغلق حالياً.${hours ? ` أوقات العمل: ${hours}.` : ''} تقدر تقول لي طلبك وأجهزه لك أول ما نفتح.`,
     minimumOrder: (min) => `الحد الأدنى للطلب ${money(min)} — أضيف لك شي ثاني؟`,
+    deliveryTerms: (area, fee, min) =>
+      `التوصيل إلى ${area}: ${fee === null ? 'رسوم التوصيل على حسب القطعة، أبينها لك أول ما تعطيني القطعة' : `رسوم التوصيل ${money(fee)}`}${min > 0 ? `، والحد الأدنى للطلب ${money(min)}` : ''}.`,
     orderPlaced: (number, total, items) =>
       `تم تأكيد الطلب ${number}.${items ? `\n${items}` : ''}\nالمجموع: ${money(total)}. المطبخ استلم الطلب وبخبرك هنا بكل جديد.`,
     payNow: (number, total, link, items) =>
