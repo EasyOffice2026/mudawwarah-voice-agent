@@ -1103,17 +1103,19 @@ test('notes are shown in the summary, reach the kitchen, and belong to that orde
   assert.equal(customer.street, '10');
 });
 
-test('without a team number, "talk to our team" and a complaint give the restaurant phone instead of a promise', async () => {
+test('"talk to our team" always asks the customer to call; a complaint without a team number gives the restaurant phone', async () => {
   const team = config.kitchen.whatsappNumber;
   settings.contactPhone = '+965 22008080';
   try {
     Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+    // With a team number the team hears of it, but the customer is asked to call all the same.
     await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
-    assert.equal(sentTexts(calls).at(-1).text, 'I have passed this to the restaurant team; someone will get back to you here shortly. For anything urgent, call +965 22008080.');
+    assert.equal(sentTexts(calls).at(-1).text, 'To talk to our team, please call the restaurant on +965 22008080. They will help you right away.');
+    assert.match(sentTexts(calls).find((m) => m.to === KITCHEN).text, /asked for a person/);
 
     config.kitchen.whatsappNumber = '';
     await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
-    assert.equal(sentTexts(calls).at(-1).text, 'Our team does not answer in this chat yet. Please call us on +965 22008080 and they will help you right away.');
+    assert.equal(sentTexts(calls).at(-1).text, 'To talk to our team, please call the restaurant on +965 22008080. They will help you right away.');
     await handleInbound({ phone: PHONE, replyId: 'menu:complaint', text: 'Complaint / support' });
     await handleInbound({ phone: PHONE, text: 'my order came cold' });
     assert.equal(sentTexts(calls).at(-1).text, `Your complaint is logged as ${orders.listComplaints()[0].ref}. For a quick answer, please call us on +965 22008080.`);
@@ -1564,7 +1566,7 @@ test('when the restaurant phone is the number the bot answers on, the customer i
     wa.noteOwnNumber('+965 2200 8080');
     Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
     await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
-    assert.equal(sentTexts(calls).at(-1).text, 'Our team does not answer in this chat yet. Please call us on +965 22008080 (a normal phone call, not WhatsApp) and they will help you right away.');
+    assert.equal(sentTexts(calls).at(-1).text, 'To talk to our team, please call the restaurant on +965 22008080 (a normal phone call, not WhatsApp). They will help you right away.');
     await handleInbound({ phone: PHONE, replyId: 'menu:track', text: 'Track my order' });
     assert.equal(sentTexts(calls).at(-1).text, 'I cannot find a recent order from this number. If you ordered earlier, please call us on +965 22008080 (a normal phone call, not WhatsApp) to check on it.');
     sessions.get(PHONE).lang = 'ar';
@@ -1574,7 +1576,7 @@ test('when the restaurant phone is the number the bot answers on, the customer i
     wa.noteOwnNumber('+1 555 000 0000');
     sessions.get(PHONE).lang = 'en';
     await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
-    assert.equal(sentTexts(calls).at(-1).text, 'Our team does not answer in this chat yet. Please call us on +965 22008080 and they will help you right away.');
+    assert.equal(sentTexts(calls).at(-1).text, 'To talk to our team, please call the restaurant on +965 22008080. They will help you right away.');
   } finally {
     wa.noteOwnNumber('+1 555 000 0000');
     config.kitchen.whatsappNumber = team;
@@ -2236,5 +2238,138 @@ test('a customer who names an area on the list is not told we do not deliver the
     assert.equal(lastTo().text, 'Sorry, we do not deliver to Wafra yet. You can pick up from a branch.');
   } finally {
     console.warn = realWarn;
+  }
+});
+
+// A pin in Fintas (the live test: "Road 5", between streets 302 and 214).
+const FINTAS_PIN = { lat: 29.1727, lng: 48.1213, label: null };
+/** Google's answer for that pin, for the map lookup. */
+const onMapLookup = (components) => {
+  const mocked = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = (url, init = {}) => {
+    if (!String(url).includes('maps.googleapis.com')) return mocked(url, init);
+    asked.push(String(url));
+    return Promise.resolve(new Response(JSON.stringify(components ? { status: 'OK', results: [{ address_components: components }] } : { status: 'ZERO_RESULTS', results: [] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+  };
+  return { asked, restore: () => (globalThis.fetch = mocked) };
+};
+
+test('a map pin stands in for block and street; the house number is still asked, then the summary follows', async () => {
+  zones = [ZONE('Fintas', 'الفنطاس', { deliveryFee: null, minimumOrder: null })];
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }], customer: { name: 'Sara', area: 'Fintas' }, orderType: 'DELIVERY', paymentMethod: 'CASH' });
+
+  // Before the pin: the address is asked for, and the pin is offered instead of block and street.
+  modelTurns.push(turn('en', 'Sure.', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, text: 'deliver it please' });
+  assert.equal(lastTo().text, 'Before I place the order I still need: block, street, building/house number. You can also send your location pin instead of the block and street.');
+  assert.match(prompts[0].messages[0].content, /say they can send their location pin instead of the block and street/);
+
+  // The pin: only the house number is asked, in fixed words, whatever the model wanted to ask (the live chat:
+  // block, street and building again).
+  modelTurns.push(turn('en', 'Thanks for the pin! Could you tell me your block, street and building?'));
+  await handleInbound({ phone: PHONE, location: FINTAS_PIN });
+  assert.match(prompts[1].messages[0].content, /With a pin never ask for block or street .*but do ask for the house or building number/);
+  assert.match(prompts[1].messages[0].content, /Still missing: building/);
+  assert.equal(lastTo().text, 'Thanks, I have your location pin. What is your house or building number?');
+
+  // The house number brings the summary.
+  modelTurns.push(turn('en', 'Thanks!', { customer: { name: null, area: null, block: null, street: null, building: '12', notes: null } }));
+  await handleInbound({ phone: PHONE, text: 'house 12' });
+  const summary = lastTo();
+  assert.match(summary.text, /^Please check your order:/);
+  assert.match(summary.text, /\nDeliver to: Area Fintas, Building 12 \(the driver follows your map pin\)\n/);
+  assert.deepEqual(buttonIds(summary), [confirmId(), changeId()]);
+
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+  assert.equal(createdOrders[0].address, 'Area Fintas, Building 12');
+  assert.equal(createdOrders[0].area, 'Fintas');
+  assert.equal(createdOrders[0].building, '12');
+  assert.equal(createdOrders[0].block, undefined);
+  assert.equal(createdOrders[0].deliveryLat, FINTAS_PIN.lat);
+  assert.equal(createdOrders[0].deliveryLng, FINTAS_PIN.lng);
+
+  // A pin before the area is known (no map lookup here): the area and the house number are asked for.
+  sessions.clearAll();
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }], customer: { name: 'Sara' }, orderType: 'DELIVERY', paymentMethod: 'CASH' });
+  modelTurns.push(turn('en', 'Got it.', { action: 'place_order' }));
+  await handleInbound({ phone: PHONE, location: FINTAS_PIN });
+  assert.equal(lastTo().text, 'Thanks, I have your location pin. Which area is it in, and what is your house or building number?');
+  modelTurns.push(turn('en', 'Fintas, great.', { customer: { name: null, area: 'Fintas', block: null, street: null, building: null, notes: null } }));
+  await handleInbound({ phone: PHONE, text: 'fintas' });
+  assert.equal(sessions.get(PHONE).customer.area, 'Fintas');
+  modelTurns.push(turn('en', 'Thanks.', { customer: { name: null, area: null, block: null, street: null, building: '7', notes: null } }));
+  await handleInbound({ phone: PHONE, text: '7' });
+  assert.match(lastTo().text, /^Please check your order:[\s\S]*Deliver to: Area Fintas, Building 7 \(the driver follows your map pin\)/);
+
+  // Arabic: the same question in Arabic.
+  sessions.clearAll();
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'ar', cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }], customer: { name: 'سارة', area: 'Fintas' }, orderType: 'DELIVERY', paymentMethod: 'CASH' });
+  modelTurns.push(turn('ar', 'مشكور!'));
+  await handleInbound({ phone: PHONE, location: FINTAS_PIN });
+  assert.equal(lastTo().text, 'مشكور، وصلني موقعك. شنو رقم البيت أو المبنى؟');
+});
+
+test('with a Maps key the area and street are read from the pin; a map name that is not one of our areas is not taken', async () => {
+  const before = config.googleMapsKey;
+  config.googleMapsKey = 'maps-key';
+  zones = [ZONE('Fintas', 'الفنطاس', { deliveryFee: null, minimumOrder: null })];
+  const lookup = onMapLookup([
+    { long_name: 'Road 5', types: ['route'] },
+    { long_name: 'Al Fintas', types: ['sublocality_level_1', 'sublocality', 'political'] },
+    { long_name: 'Al Ahmadi Governorate', types: ['administrative_area_level_1', 'political'] },
+  ]);
+  try {
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }], customer: { name: 'Sara', building: '12' }, orderType: 'DELIVERY', paymentMethod: 'CASH' });
+    modelTurns.push(turn('en', 'Thanks for the pin!'));
+    await handleInbound({ phone: PHONE, location: FINTAS_PIN });
+    assert.match(lookup.asked[0], /latlng=29\.1727,48\.1213&language=en&key=maps-key$/);
+    assert.equal(prompts[0].messages.at(-1).content, '[Shared a map location] [Looked up from the pin: area Fintas, street Road 5]');
+    assert.equal(sessions.get(PHONE).customer.area, 'Fintas');
+    assert.equal(sessions.get(PHONE).customer.street, 'Road 5');
+    // The summary straight away, with the street as the map writes it ("Road 5", not "Street Road 5").
+    assert.match(lastTo().text, /\nDeliver to: Area Fintas, Road 5, Building 12 \(the driver follows your map pin\)\n/);
+    assert.doesNotMatch(lastTo().text, /Delivery to Fintas: fee/, 'the summary already shows the fee');
+
+    // What the customer typed is never overwritten by the map.
+    sessions.clearAll();
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', customer: { name: 'Sara', area: 'Fintas', street: '214' }, orderType: 'DELIVERY' });
+    modelTurns.push(turn('en', 'Thanks!'));
+    await handleInbound({ phone: PHONE, location: FINTAS_PIN });
+    assert.equal(sessions.get(PHONE).customer.street, '214');
+    assert.equal(prompts.at(-1).messages.at(-1).content, '[Shared a map location]');
+  } finally {
+    lookup.restore();
+    config.googleMapsKey = before;
+  }
+
+  // An area the map names differently from our list: the model is told, the area is not filled in.
+  config.googleMapsKey = 'maps-key';
+  const other = onMapLookup([{ long_name: 'Mangaf Industrial', types: ['sublocality_level_1'] }]);
+  try {
+    sessions.clearAll();
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', customer: { name: 'Sara' }, orderType: 'DELIVERY' });
+    modelTurns.push(turn('en', 'Thanks! Which area is that?'));
+    await handleInbound({ phone: PHONE, location: FINTAS_PIN });
+    assert.equal(prompts.at(-1).messages.at(-1).content, '[Shared a map location] [Looked up from the pin: it seems to be in "Mangaf Industrial"]');
+    assert.equal(sessions.get(PHONE).customer.area, undefined);
+  } finally {
+    other.restore();
+    config.googleMapsKey = before;
+  }
+});
+
+test('PIN_REPLACES_ADDRESS=false: a pin travels with the order, but block, street and building are still needed', async () => {
+  config.pinReplacesAddress = false;
+  try {
+    zones = [ZONE('Fintas', 'الفنطاس')];
+    Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }], customer: { name: 'Sara', area: 'Fintas' }, orderType: 'DELIVERY', paymentMethod: 'CASH' });
+    modelTurns.push(turn('en', 'Thanks for the pin!', { action: 'place_order' }));
+    await handleInbound({ phone: PHONE, location: FINTAS_PIN });
+    assert.equal(lastTo().text, 'Before I place the order I still need: block, street, building/house number.');
+    assert.equal(sessions.get(PHONE).location.lat, FINTAS_PIN.lat);
+  } finally {
+    config.pinReplacesAddress = true;
   }
 });

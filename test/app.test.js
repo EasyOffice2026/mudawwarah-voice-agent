@@ -314,7 +314,7 @@ test('/ready reports the webhook, storage and the workers each on their own; /pi
   assert.deepEqual(state.storage, { ready: true, durable: false, writable: null, error: null });
   assert.equal(state.workers.ready, false);
   assert.equal(state.workers.orderStatus.reason, 'switched off (ORDER_POLL_SECONDS is 0)');
-  assert.deepEqual(state.workers.waiting, { trackedOrders: 0, ordersToCheck: 0, inboundMessages: 0, notices: 0, noticesGivenUp: 0 });
+  assert.deepEqual(state.workers.waiting, { trackedOrders: 0, ordersToCheck: 0, inboundMessages: 0, notices: 0, noticesGivenUp: 0, inboxCopies: 0 });
   assert.equal((await fetch(`${base}/ping`)).status, 200, 'not ready is not "down": the host must not restart it for this');
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mudawwarah-ready-'));

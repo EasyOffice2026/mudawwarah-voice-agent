@@ -8,6 +8,8 @@ import * as orders from './orders.js';
 import * as payment from './payment.js';
 import * as checkouts from './checkouts.js';
 import * as inbox from './inbox.js';
+import * as places from './places.js';
+import * as support from './support.js';
 import { isYes } from './consent.js';
 import { mergeLines } from './menuCopies.js';
 import { t } from './copy.js';
@@ -36,13 +38,50 @@ import {
   cartLine,
   withoutTotals,
   deniesDelivery,
+  addressLine,
 } from './agent.js';
 
 const RESTAURANT_NAME = 'Modawrah';
 
 const detectLang = (text, fallback) => (/[\u0600-\u06FF]/.test(text || '') ? 'ar' : /[a-z]/i.test(text || '') ? 'en' : fallback || 'en');
 
-const composeAddress = (c) => [c.area && `Area ${c.area}`, c.block && `Block ${c.block}`, c.street && `Street ${c.street}`, c.building && `Building ${c.building}`].filter(Boolean).join(', ');
+const composeAddress = (c) => addressLine(c, 'en');
+
+/**
+ * What a shared pin says about the address, put into the order draft: the area when it is one we deliver to, and
+ * the street. Nothing the customer already gave is overwritten. Returns a note for the model, or ''.
+ */
+const addressFromPin = async (session) => {
+  const found = await places.addressAt(session.location.lat, session.location.lng);
+  if (!found.areas.length && !found.street) return '';
+  const customer = { ...(session.customer || {}) };
+  const told = [];
+  if (!customer.area && found.areas.length) {
+    let zones = [];
+    try {
+      ({ zones } = await loadStore());
+    } catch (error) {
+      console.error('[flow] could not read the delivery areas for a pin', error.message);
+    }
+    const zone = found.areas.map((name) => matchZone(name, zones)).find(Boolean);
+    if (zone) {
+      customer.area = zone.nameEn;
+      told.push(`area ${zone.nameEn}`);
+    } else if (!zones.length) {
+      customer.area = found.areas[0];
+      told.push(`area ${found.areas[0]}`);
+    } else {
+      // Not one of our area names as the map writes it: the model compares it with the list.
+      told.push(`it seems to be in "${found.areas[0]}"`);
+    }
+  }
+  if (!customer.street && found.street) {
+    customer.street = found.street;
+    told.push(`street ${found.street}`);
+  }
+  session.customer = customer;
+  return told.length ? ` [Looked up from the pin: ${told.join(', ')}]` : '';
+};
 
 /**
  * Mdawra's payment enum has no ONLINE value. A payment link in Kuwait is KNET, unless the restaurant has KNET
@@ -209,6 +248,9 @@ const orderBlocker = (session, settings, catalogue, branches = [], zones = []) =
     return copy.areaNotCovered(session.customer.area, zones.map((z) => zoneName(z, session.lang)));
   }
   const { missing } = missingForOrder(session, settings, branches, zones);
+  // A pin and nothing else missing but its area (the map lookup is off, or the map's name is not one of ours).
+  const pinNeeds = pinLeaves(session, missing);
+  if (pinNeeds) return pinNeeds;
   if (missing.length) return missingFieldsNote(session.lang, missing);
   const branch = chosenBranch(session, branches);
   if (branch && !isBranchOpen(branch)) return copy.branchClosed(branchName(branch, session.lang), nextOpening(branch));
@@ -784,16 +826,32 @@ const alertTeam = async (session, text, kind) => {
   return { contact, outcome };
 };
 
-/** "Someone will get back to you" only when the alert went out; the restaurant's phone otherwise. */
+/**
+ * After a map pin, what is left of the address, in fixed words: the area, the house or building number, or both.
+ * Null when anything else is missing too, or nothing is.
+ */
+const pinLeaves = (session, missing) => {
+  if (!session.location || !config.pinReplacesAddress || !missing.length || !missing.every((m) => m === 'area' || m === 'building')) return null;
+  return t(session.lang).pinNeeds(missing.includes('area'), missing.includes('building'));
+};
+
+/**
+ * "Talk to our team": the customer is asked to call the restaurant (the restaurant's choice), and nothing is promised
+ * in this chat. Where a team number is set the team still hears of it; a failed alert changes nothing for the
+ * customer, who already has the number to call.
+ */
 const handoffReply = async (session, text) => {
-  const { contact, outcome } = await alertTeam(session, t('en').kitchenHuman(session.phone, text), 'handoff');
-  return outcome === 'failed' ? t(session.lang).teamUnreachable(contact) : t(session.lang).humanHandoff(contact, outcome === 'sent');
+  const { contact } = await teamContact(session.lang);
+  support.record({ phone: session.phone, name: session.customer?.name || session.waName, kind: 'HANDOFF', body: `Asked to talk to the team: ${text}` });
+  await orders.notifyKitchen(t('en').kitchenHuman(session.phone, text), { kind: 'handoff' });
+  return t(session.lang).callUs(contact);
 };
 
 /** Logs the complaint, alerts the team and gives the customer a reference. */
 const logComplaint = async (session, text) => {
   const copy = t(session.lang);
   const record = orders.recordComplaint({ phone: session.phone, name: session.customer?.name || session.waName, orderNumber: session.lastOrderNumber, text });
+  support.record({ id: `complaint:${record.ref}`, phone: session.phone, name: record.name, kind: 'COMPLAINT', body: text, ref: record.ref, orderNumber: record.orderNumber || null });
   const { contact, outcome } = await alertTeam(session, t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text), 'complaint');
   // The complaint is logged either way; who will see it soon depends on whether the alert went out.
   return outcome === 'failed' ? `${copy.complaintLogged(record.ref, null, false)} ${copy.teamUnreachable(contact)}` : copy.complaintLogged(record.ref, contact, outcome === 'sent');
@@ -840,6 +898,9 @@ const handleMenu = async (session, { replyId, text }) => {
 /** Runs the AI sales agent for one customer utterance and applies its decisions. */
 export const runAgent = async (session, text) => {
   const copy = t(session.lang);
+  // This message is a map pin (see processInbound): what the pin filled in counts as newly given below.
+  const pinArrived = session.pinArrived || null;
+  session.pinArrived = null;
   if (!isOpenAiConfigured()) return copy.aiUnavailable;
   const { categories, settings, branches, zones, promotions } = await loadStore();
   const catalogue = buildCatalogue(categories);
@@ -917,7 +978,7 @@ export const runAgent = async (session, text) => {
   if (!ownLang && (result.lang === 'ar' || result.lang === 'en')) session.lang = result.lang;
   const before = orderSnapshot(session);
   const cartBefore = JSON.stringify(session.cart || []);
-  const areaBefore = session.customer?.area || null;
+  const areaBefore = pinArrived ? pinArrived.areaBefore : session.customer?.area || null;
   // A summary was on the table (shown, or "Change something" was tapped under it): an edit now is an edit to a
   // reviewed order, and the customer gets the new summary without asking for it again.
   if (!session.cart?.length) session.changing = false;
@@ -957,12 +1018,14 @@ export const runAgent = async (session, text) => {
   const completedDetails =
     result.action === 'none' &&
     session.cart.length > 0 &&
-    JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]) !== detailsBefore &&
+    (JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]) !== detailsBefore || Boolean(pinArrived)) &&
     !missingForOrder(session, settings, branches, zones).missing.length;
   // An order that was already reviewed and has now changed: the new summary with new buttons follows at once (or
   // what is missing for it). A customer added a drink after the summary and had to ask to finish a second time.
   const revised = reviewing && edited && result.action === 'none' && session.cart.length > 0 && !missingOptions.length;
   const action = completedDetails || revised ? 'place_order' : result.action;
+  // Right after a pin, the model asked for block and street now and then: what the pin leaves is asked in fixed words.
+  const afterPin = pinArrived && action === 'none' && session.orderType !== 'PICKUP' ? pinLeaves(session, missingForOrder(session, settings, branches, zones).missing) : null;
 
   // The model does not do sums for the customer: a sentence of its reply that states a subtotal or total is left
   // out, and the cart with its real subtotal follows from the system whenever the cart changed.
@@ -982,7 +1045,7 @@ export const runAgent = async (session, text) => {
     }
   }
 
-  const parts = [lead];
+  const parts = [afterPin || lead];
   let buttons = null;
   let list = null;
   let productLists = null;
@@ -1196,6 +1259,7 @@ export const handleAfterSales = async (session, { text, replyId, picked = false 
     const entry = orders.get(buttonMatch[2]);
     if (!entry || entry.phone !== session.phone) return null;
     if (buttonMatch[1] === 'notreceived') {
+      support.record({ phone: session.phone, name: session.customer?.name || session.waName, kind: 'HANDOFF', body: `Order ${entry.orderNumber} not received`, orderNumber: entry.orderNumber });
       const { contact, outcome } = await alertTeam(session, t('en').kitchenProblem(entry.orderNumber, entry.phone), 'not-received');
       orders.untrack(entry.id);
       // "I have alerted the restaurant" only when the alert went out.
@@ -1327,6 +1391,37 @@ export const handleInbound = (input) => {
     }
   });
 };
+
+/** Whether staff are answering this customer from the inbox right now (the bot keeps quiet meanwhile). */
+const staffHolding = (session) => Boolean(session.staffUntil && session.staffUntil > Date.now());
+
+/**
+ * A staff answer from the dashboard's inbox, sent from this number. The bot then keeps quiet for that customer for
+ * SUPPORT_HOLD_MINUTES, or until handed back, so two voices never answer at once. Runs in the customer's turn, so
+ * it never lands in the middle of a reply. Throws WhatsApp's refusal (error.code 131047: the customer last wrote
+ * more than 24 hours ago, so WhatsApp allows no free answer).
+ */
+export const staffReply = ({ phone, text, author }) =>
+  inTurn(phone, async () => {
+    const sent = await wa.sendText(phone, text, { author });
+    const session = sessions.get(phone);
+    session.staffUntil = Date.now() + config.support.holdMinutes * 60_000;
+    // The bot reads it when it answers again, so it does not contradict what staff said.
+    sessions.remember(session, 'assistant', `[Staff, ${author}]: ${text}`);
+    sessions.save(session);
+    return { ok: true, waMessageId: sent?.messages?.[0]?.id || null, botPausedUntil: new Date(session.staffUntil).toISOString() };
+  });
+
+/** Hands the customer back to the bot (the inbox's "Hand back to the bot"). */
+export const releaseToBot = (phone) =>
+  inTurn(phone, async () => {
+    const session = sessions.peek(phone);
+    if (session?.staffUntil) {
+      session.staffUntil = null;
+      sessions.save(session);
+    }
+    return { ok: true };
+  });
 
 /**
  * After a restart: picks up what was under way when the service stopped (needs DATA_DIR; without it there is
@@ -1489,18 +1584,59 @@ export const stopReconciling = () => {
 /** For the readiness check: whether the worker that settles uncertain orders runs, and when it last finished a pass. */
 export const reconcilingState = () => ({ running: Boolean(reconcileTimer), busy: reconciling, ...reconcileWorker });
 
-const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType, location, unsupported, cartOrder, flowReply, pageCart, pageIncomplete = [] }) => {
+const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType, location, unsupported, cartOrder, flowReply, pageCart, pageIncomplete = [], eventId = null }) => {
   const session = sessions.get(phone, waName);
   const copy = () => t(session.lang);
   let utterance = text || '';
   let fromVoice = false;
 
+  // A copy for the dashboard's inbox, in words staff can read.
+  const said = unsupported
+    ? '[Sticker or file]'
+    : audioId
+      ? '[Voice note]'
+      : location
+        ? `[Location pin] https://maps.google.com/?q=${location.lat},${location.lng}${location.label ? ` (${location.label})` : ''}`
+        : cartOrder
+          ? '[Sent a cart from the WhatsApp catalogue]'
+          : pageCart || flowReply
+            ? '[Sent items from the menu]'
+            : replyId
+              ? `[Tapped: ${text || replyId}]`
+              : text || '';
+  support.record({ id: eventId ? `in:${eventId}` : undefined, phone, name: session.customer?.name || waName || session.waName, body: said, waMessageId: eventId && !String(eventId).includes(':') ? eventId : null });
+
+  // A staff member is answering this customer from the inbox: the bot stays quiet until handed back or the hold
+  // ends. Confirm / Change under an order summary still work (a yes to an order is never lost), and a voice note
+  // is still written out for staff.
+  if (staffHolding(session) && !/^order:/.test(replyId || '')) {
+    if (audioId && isOpenAiConfigured()) {
+      try {
+        const media = await wa.downloadMedia(audioId);
+        const { text: transcript } = await openai.transcribe(media.buffer, mimeType || media.mimeType);
+        if (transcript) support.record({ id: eventId ? `voice:${eventId}` : undefined, phone, kind: 'NOTE', body: `Voice note: ${transcript}` });
+      } catch (error) {
+        console.error('[flow] transcription for the inbox failed', error.message);
+      }
+    }
+    sessions.remember(session, 'user', said);
+    sessions.save(session);
+    return null;
+  }
+
   if (unsupported) return finish(session, copy().unsupportedMessage, false);
+  // Set only by a pin in this very message, for runAgent (a pin answered by another path is not carried over).
+  session.pinArrived = null;
   if (location && Number.isFinite(location.lat) && Number.isFinite(location.lng)) {
     session.location = { lat: location.lat, lng: location.lng };
     // The pin is part of the order: one sent after the summary means the summary is shown again before a yes.
     session.review = null;
     utterance = `[Shared a map location${location.label ? `: ${location.label}` : ''}]`;
+    // The pin is the address: the area and street are read from it where a map lookup is set up, and block,
+    // street and building are no longer asked for.
+    const areaBefore = session.customer?.area || null;
+    utterance += await addressFromPin(session);
+    session.pinArrived = { areaBefore };
   }
 
   const orderButton = await handleOrderButton(session, replyId, text);
@@ -1569,6 +1705,7 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
       const { text: transcript, language } = await openai.transcribe(media.buffer, mimeType || media.mimeType);
       if (!transcript) return finish(session, copy().unclearVoice, false);
       utterance = transcript;
+      support.record({ id: eventId ? `voice:${eventId}` : undefined, phone, kind: 'NOTE', body: `Voice note: ${transcript}` });
       // The script of what was said beats the model's language label, which can be wrong on short, noisy notes.
       session.lang = detectLang(transcript, language || session.lang);
       fromVoice = true;

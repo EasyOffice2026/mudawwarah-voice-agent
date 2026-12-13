@@ -1,10 +1,12 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import { config, isWhatsappConfigured } from './config.js';
 import { checkKey } from './openai.js';
 import * as wa from './whatsapp.js';
 import * as orders from './orders.js';
 import * as payment from './payment.js';
-import { handleInbound, resolveCheckout, reconcilingState } from './flow.js';
+import { handleInbound, resolveCheckout, reconcilingState, staffReply, releaseToBot } from './flow.js';
+import * as support from './support.js';
 import * as checkouts from './checkouts.js';
 import * as inbox from './inbox.js';
 import * as notices from './notices.js';
@@ -50,7 +52,7 @@ app.get('/ready', (_req, res) => {
     orderStatus,
     uncertainOrders,
     // What is waiting on them right now.
-    waiting: { trackedOrders: orders.pollingState().tracked, ordersToCheck: checkouts.uncertain().length, inboundMessages: inbox.waiting().length, notices: notices.queued().length, noticesGivenUp: notices.failed().length },
+    waiting: { trackedOrders: orders.pollingState().tracked, ordersToCheck: checkouts.uncertain().length, inboundMessages: inbox.waiting().length, notices: notices.queued().length, noticesGivenUp: notices.failed().length, inboxCopies: support.queued().length },
   };
   const ready = webhook.ready && store.ready && workers.ready;
   res.status(ready ? 200 : 503).json({ ready, webhook, storage: store, workers });
@@ -184,6 +186,41 @@ const requireAdmin = (req, res, next) => {
   if (req.get('authorization') !== `Bearer ${config.adminToken}`) return res.sendStatus(401);
   return next();
 };
+
+/** The website's support inbox, by the key both share (SUPPORT_INBOX_KEY here, WHATSAPP_BOT_KEY there). */
+const requireSupportKey = (req, res, next) => {
+  if (!support.isEnabled()) return res.status(404).json({ error: 'SUPPORT_INBOX_KEY not configured' });
+  const given = Buffer.from(String(req.get('x-support-key') || ''));
+  const expected = Buffer.from(config.support.key);
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return res.sendStatus(401);
+  return next();
+};
+const customerNumber = (value) => {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  return /^\d{8,15}$/.test(digits) ? digits : null;
+};
+
+// A staff answer from the dashboard's inbox: sent to the customer from this number; the bot then keeps quiet for
+// that customer for a while. 502 with WhatsApp's code when WhatsApp refuses it (131047: outside 24 hours).
+app.post('/support/reply', requireSupportKey, async (req, res) => {
+  const phone = customerNumber(req.body?.phone);
+  const text = String(req.body?.text ?? '').trim();
+  const author = String(req.body?.author ?? '').trim().slice(0, 80) || 'Staff';
+  if (!phone || !text) return res.status(400).json({ error: 'phone and text are required' });
+  try {
+    return res.json(await staffReply({ phone, text: text.slice(0, 4096), author }));
+  } catch (error) {
+    console.error('[support] a staff answer could not be sent', error.message);
+    return res.status(502).json({ error: error.message, code: error.code ?? null });
+  }
+});
+
+// "Hand back to the bot": the bot answers this customer again.
+app.post('/support/release', requireSupportKey, async (req, res) => {
+  const phone = customerNumber(req.body?.phone);
+  if (!phone) return res.status(400).json({ error: 'phone is required' });
+  return res.json(await releaseToBot(phone));
+});
 
 // Customer comments on order, food and service, newest first.
 app.get('/feedback', requireAdmin, (_req, res) => res.json(orders.listFeedback()));
