@@ -39,11 +39,25 @@ const request = async (path, init = {}, timeoutMs = TIMEOUT_MS) => {
   return body;
 };
 
-/** A list endpoint must answer with a list: anything else is treated as an outage, never cached as the menu. */
+/**
+ * A list endpoint must answer with a list: anything else is treated as an outage, never cached as the menu. An
+ * empty list is an answer like any other ("no delivery areas are set up"); it is not the same as no answer.
+ */
 const list = async (path) => {
   const body = await request(path);
   if (!Array.isArray(body)) {
     const error = new Error(`Mdawra API ${path} did not answer with a list`);
+    error.status = 502;
+    throw error;
+  }
+  return body;
+};
+
+/** The settings are one object of named values; a list or a bare value in their place is an outage. */
+const object = async (path) => {
+  const body = await request(path);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    const error = new Error(`Mdawra API ${path} did not answer with settings`);
     error.status = 502;
     throw error;
   }
@@ -64,10 +78,16 @@ const refresh = async (key, loader, hit) => {
     // The website did not answer: the last copy (a few minutes old) keeps customers served. An order placed from
     // it is still checked by the website itself. A 4xx is an answer, not an outage, so it is passed on.
     if (!hit || (error.status && error.status < 500)) throw error;
+    // Only so long, though: prices and areas from a copy older than MENU_STALE_SECONDS are not trusted any more.
+    const age = Date.now() - hit.fetchedAt;
+    if (age > config.mdawra.staleSeconds * 1000) {
+      console.error(`[mdawra] ${key} could not be refreshed and the last copy is ${Math.round(age / 60000)} min old, too old to use: ${error.message}`);
+      throw error;
+    }
     console.error(`[mdawra] ${key} could not be refreshed, using the last copy: ${error.message}`);
     return hit.value;
   }
-  if (asOf === cleared) cache.set(key, { value, expires: Date.now() + config.mdawra.cacheSeconds * 1000 });
+  if (asOf === cleared) cache.set(key, { value, fetchedAt: Date.now(), expires: Date.now() + config.mdawra.cacheSeconds * 1000 });
   return value;
 };
 const cached = (key, loader) => {
@@ -98,16 +118,16 @@ export const clearCache = (key) => {
  */
 export const getMenu = () => cached('menu', async () => withoutCopies(await list('/categories')));
 
-export const getSettings = () => cached('settings', () => request('/settings'));
+export const getSettings = () => cached('settings', () => object('/settings'));
 
 /** Active pickup branches with their weekly hours, as the website's checkout shows them. */
-export const getPickupLocations = () => cached('pickup-locations', () => request('/pickup-locations'));
+export const getPickupLocations = () => cached('pickup-locations', () => list('/pickup-locations'));
 
 /** Delivery zones (area → branch, fee, minimum, ETA, branch open now), as the website's checkout uses them. */
-export const getZones = () => cached('zones', () => request('/zones'));
+export const getZones = () => cached('zones', () => list('/zones'));
 
 /** Promo codes running right now (code, type, value, minimum order), as the website's offer strip shows them. */
-export const getPromotions = () => cached('promotions', () => request('/promotions'));
+export const getPromotions = () => cached('promotions', () => list('/promotions'));
 
 /**
  * Places an order. The idempotency key travels as a header and as `clientReference`, the same on every try of the

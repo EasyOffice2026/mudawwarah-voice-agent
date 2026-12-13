@@ -1,8 +1,7 @@
-import fs from 'fs';
-import path from 'path';
 import { config } from './config.js';
 import * as mdawra from './mdawra.js';
-import * as wa from './whatsapp.js';
+import * as notices from './notices.js';
+import { readJson, writeJson } from './storage.js';
 import { t } from './copy.js';
 
 /**
@@ -13,37 +12,29 @@ import { t } from './copy.js';
  * The kitchen works in the Mdawra admin panel, so status is read from the
  * public tracking endpoint on a timer rather than pushed; a restaurant has
  * only a handful of live orders so polling is cheap.
+ *
+ * Two things are kept apart. What the website says about an order (`status`, `paid`) is recorded here as soon as
+ * it is seen. Telling the customer or the team about it is a notice of its own (notices.js) that is retried until
+ * WhatsApp takes it, so a message that fails once is not lost and the order's status never waits for a message.
  */
 
-const FILE = config.dataDir ? path.join(config.dataDir, 'orders.json') : null;
-const FEEDBACK_FILE = config.dataDir ? path.join(config.dataDir, 'feedback.json') : null;
-const COMPLAINTS_FILE = config.dataDir ? path.join(config.dataDir, 'complaints.json') : null;
+const FILE = 'orders.json';
+const FEEDBACK_FILE = 'feedback.json';
+const COMPLAINTS_FILE = 'complaints.json';
 const tracked = new Map();
 const feedback = [];
 const complaints = [];
 
-const readJson = (file, fallback) => {
-  if (!file || !fs.existsSync(file)) return fallback;
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch (error) {
-    console.error('[orders] could not read', file, error.message);
-    return fallback;
-  }
+/** Reads what was saved (at start, and in tests that stand in for a restart). */
+export const load = () => {
+  tracked.clear();
+  feedback.length = 0;
+  complaints.length = 0;
+  for (const [id, order] of Object.entries(readJson(FILE, {}))) tracked.set(id, order);
+  feedback.push(...readJson(FEEDBACK_FILE, []));
+  complaints.push(...readJson(COMPLAINTS_FILE, []));
 };
-const writeJson = (file, value) => {
-  if (!file) return;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(value));
-  } catch (error) {
-    console.error('[orders] could not write', file, error.message);
-  }
-};
-
-for (const [id, order] of Object.entries(readJson(FILE, {}))) tracked.set(id, order);
-feedback.push(...readJson(FEEDBACK_FILE, []));
-complaints.push(...readJson(COMPLAINTS_FILE, []));
+load();
 
 const persist = () => writeJson(FILE, Object.fromEntries(tracked));
 
@@ -67,6 +58,8 @@ export const track = ({ order, phone, lang, paymentMethod, paymentReference = nu
     kitchenText,
     paid,
     status: order.status || 'PENDING',
+    // When that status was last seen to change on the website.
+    statusAt: Date.now(),
     receiptAsked: false,
     createdAt: Date.now(),
   };
@@ -86,6 +79,7 @@ export const clearAll = () => {
   tracked.clear();
   feedback.length = 0;
   complaints.length = 0;
+  notices.clearAll();
 };
 
 /** Saves changes made to a tracked entry. */
@@ -101,13 +95,23 @@ export const update = (entry) => {
  */
 export const teamIsAlerted = () => Boolean(config.kitchen.whatsappNumber);
 
-export const notifyKitchen = async (text) => {
-  if (!config.kitchen.whatsappNumber) return;
-  try {
-    await wa.sendText(config.kitchen.whatsappNumber, text);
-  } catch (error) {
-    console.error('[orders] kitchen notification failed', error.message);
+/**
+ * Sends the team number a notice. It is recorded first and tried again later when WhatsApp refuses it, so it never
+ * throws. `outcome` is what is known right now: 'none' (no team number is set), 'sent' (WhatsApp accepted it;
+ * whether it was delivered is reported later by webhook) or 'failed' (refused for now, kept for another try).
+ * `fallback` ({ to, message }) is what a customer is sent if the notice is given up on after all, so "I have
+ * passed this to our team" is corrected when it turns out not to be true.
+ */
+export const notifyKitchen = async (text, { id, kind = 'team', subject = null, fallback = null } = {}) => {
+  if (!config.kitchen.whatsappNumber) return { outcome: 'none', notice: null };
+  const notice = await notices.send({ id, to: config.kitchen.whatsappNumber, audience: 'team', kind, subject, message: { type: 'text', text }, fallback });
+  const outcome = ['QUEUED', 'FAILED'].includes(notice.state) ? 'failed' : 'sent';
+  if (outcome === 'failed') {
+    if (notice.error) console.error('[orders] kitchen notification failed', notice.error);
+    // The caller already knows and words its reply accordingly: no second message about it later.
+    notice.fallback = null;
   }
+  return { outcome, notice };
 };
 
 export const orderSummaryForKitchen = (order, customer, location = null) => {
@@ -128,16 +132,19 @@ export const orderSummaryForKitchen = (order, customer, location = null) => {
 
 export const markPaid = async (entry) => {
   if (entry.paid) return;
-  entry.paid = true;
-  persist();
-  // The kitchen's notice must not depend on the customer's: a failed message to the customer used to skip it.
-  try {
-    await wa.sendText(entry.phone, t(entry.lang).paymentReceived(entry.orderNumber));
-  } catch (error) {
-    console.error('[orders] could not tell the customer the payment arrived', entry.orderNumber, error.message);
-  }
+  // Two notices with ids of their own, recorded before the order is marked paid: neither can be lost between the
+  // two steps, a failed message to the customer does not hold up the kitchen's, and each is retried by itself.
+  const customer = { id: `paid:${entry.id}`, to: entry.phone, kind: 'payment-received', subject: entry.id, message: { type: 'text', text: t(entry.lang).paymentReceived(entry.orderNumber) } };
   // An order paid on the website's page was held back from the kitchen until now: this is its first notice.
-  await notifyKitchen(entry.kitchenText ? `${entry.kitchenText}\nPAID online — start preparing.` : `Order ${entry.orderNumber} PAID online — start preparing.`);
+  const team = entry.kitchenText ? `${entry.kitchenText}\nPAID online — start preparing.` : `Order ${entry.orderNumber} PAID online — start preparing.`;
+  notices.queue(customer);
+  if (config.kitchen.whatsappNumber) notices.queue({ id: `team-paid:${entry.id}`, to: config.kitchen.whatsappNumber, audience: 'team', kind: 'order-paid', subject: entry.id, message: { type: 'text', text: team } });
+  entry.paid = true;
+  entry.paidAt = Date.now();
+  persist();
+  const sent = await notices.send(customer);
+  if (sent.state === 'QUEUED') console.error('[orders] could not tell the customer the payment arrived yet', entry.orderNumber, sent.error);
+  await notifyKitchen(team, { id: `team-paid:${entry.id}`, kind: 'order-paid', subject: entry.id });
 };
 
 // The statuses only a paid order can have on the website: it confirms an order the moment its payment arrives,
@@ -153,7 +160,7 @@ const PAID_STATUSES = ['CONFIRMED', 'PREPARING', 'READY', 'OUT_FOR_DELIVERY', 'R
  */
 const settleWebsitePayment = async (entry, status) => {
   if (status === 'CANCELLED') {
-    await wa.sendText(entry.phone, t(entry.lang).unpaidCancelled(entry.orderNumber));
+    await notices.send({ id: `unpaid-cancelled:${entry.id}`, to: entry.phone, kind: 'unpaid-cancelled', subject: entry.id, message: { type: 'text', text: t(entry.lang).unpaidCancelled(entry.orderNumber) } });
     untrack(entry.id);
     return true;
   }
@@ -164,19 +171,27 @@ const settleWebsitePayment = async (entry, status) => {
 };
 
 export const markPaymentFailed = async (entry) => {
-  await wa.sendText(entry.phone, t(entry.lang).paymentFailed(entry.orderNumber));
+  await notices.send({ to: entry.phone, kind: 'payment-failed', subject: entry.id, message: { type: 'text', text: t(entry.lang).paymentFailed(entry.orderNumber) } });
 };
 
-/** Sends the customer the message that matches a new kitchen status. */
-export const announceStatus = async (entry, status) => {
+/**
+ * Records the customer's message for a new kitchen status, and the "did you receive it?" question after the last
+ * one. Nothing is sent here: the notices go out, and are retried, on their own (notices.deliverDue). Each has an
+ * id made from the order and the status, so recording the same status twice adds nothing, and a status message
+ * that never got out is dropped when a newer status of the same order is known.
+ */
+export const announceStatus = (entry, status) => {
   const copy = t(entry.lang);
   const message = copy.status[status];
-  if (message) await wa.sendText(entry.phone, message(entry.orderNumber, entry.orderType, entry.pickupBranch));
+  if (message) {
+    notices.queue({ id: `status:${entry.id}:${status}`, to: entry.phone, kind: `status-${status.toLowerCase()}`, subject: entry.id, replaces: `status:${entry.id}`, message: { type: 'text', text: message(entry.orderNumber, entry.orderType, entry.pickupBranch) } });
+  }
   if (status === 'DELIVERED' || (status === 'READY' && entry.orderType === 'PICKUP')) {
-    await wa.sendButtons(entry.phone, copy.askReceipt(entry.orderNumber), [
+    const buttons = [
       { id: `received:${entry.id}`, title: copy.received },
       { id: `notreceived:${entry.id}`, title: copy.notReceived },
-    ]);
+    ];
+    notices.queue({ id: `receipt:${entry.id}`, to: entry.phone, kind: 'receipt-question', subject: entry.id, message: { type: 'buttons', text: copy.askReceipt(entry.orderNumber), buttons } });
     entry.receiptAsked = true;
   }
 };
@@ -188,8 +203,7 @@ const isAbandoned = (entry) => !entry.paid && Date.now() - (entry.paymentRequest
 const STALE_MS = 3 * 24 * 60 * 60 * 1000;
 const isStale = (entry) => Date.now() - entry.createdAt > STALE_MS;
 
-/** One polling pass; exported so tests can drive it without timers. */
-export const pollOnce = async () => {
+const pollPass = async () => {
   for (const entry of [...tracked.values()]) {
     if (isAbandoned(entry) || isStale(entry)) {
       untrack(entry.id);
@@ -205,29 +219,65 @@ export const pollOnce = async () => {
       continue;
     }
     if (current.status === entry.status) continue;
+    // What the website says is taken down as it is. The messages about it are recorded before the new status is
+    // saved, under ids of their own: a stop between the two steps repeats the step, never the message.
     entry.status = current.status;
-    persist();
+    entry.statusAt = Date.now();
     try {
-      if (entry.paidThroughWebsite && !entry.paid && (await settleWebsitePayment(entry, current.status))) continue;
-      await announceStatus(entry, current.status);
+      if (entry.paidThroughWebsite && !entry.paid && (await settleWebsitePayment(entry, current.status))) {
+        if (tracked.has(entry.id)) persist();
+        continue;
+      }
+      announceStatus(entry, current.status);
       if (current.status === 'CANCELLED') untrack(entry.id);
       else persist();
     } catch (error) {
       console.error('[orders] status notification failed', error.message);
     }
   }
+  // Everything due goes out now: the notices just recorded, and earlier ones WhatsApp refused.
+  await notices.deliverDue();
+};
+
+let pass = null;
+const worker = { startedAt: null, lastPassAt: null, lastError: null };
+/**
+ * One polling pass; exported so tests can drive it without timers. A pass that is still running (a slow website,
+ * a slow WhatsApp) is never joined by a second one: a call made meanwhile gets the pass already under way.
+ */
+export const pollOnce = () => {
+  if (pass) return pass;
+  pass = pollPass()
+    .then(() => {
+      worker.lastPassAt = Date.now();
+      worker.lastError = null;
+    })
+    .finally(() => {
+      pass = null;
+    });
+  return pass;
 };
 
 let timer = null;
 export const startPolling = () => {
   if (timer || config.kitchen.pollSeconds <= 0) return;
-  timer = setInterval(() => pollOnce().catch((error) => console.error('[orders] poll error', error.message)), config.kitchen.pollSeconds * 1000);
+  worker.startedAt = Date.now();
+  timer = setInterval(
+    () =>
+      pollOnce().catch((error) => {
+        worker.lastError = error.message;
+        console.error('[orders] poll error', error.message);
+      }),
+    config.kitchen.pollSeconds * 1000,
+  );
   timer.unref?.();
 };
 export const stopPolling = () => {
   clearInterval(timer);
   timer = null;
 };
+/** For the readiness check: whether the status worker runs, and when it last finished a pass. */
+export const pollingState = () => ({ running: Boolean(timer), busy: Boolean(pass), tracked: tracked.size, ...worker });
 
 export const recordFeedback = ({ entry, rating, comment }) => {
   const record = { orderId: entry.id, orderNumber: entry.orderNumber, phone: entry.phone, rating, comment: comment || null, createdAt: new Date().toISOString() };

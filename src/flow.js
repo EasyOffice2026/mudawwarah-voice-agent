@@ -7,10 +7,11 @@ import * as wa from './whatsapp.js';
 import * as orders from './orders.js';
 import * as payment from './payment.js';
 import * as checkouts from './checkouts.js';
+import * as inbox from './inbox.js';
 import { isYes } from './consent.js';
 import { t } from './copy.js';
 import { isCatalogEnabled, productListGroups, cartFromOrder } from './catalog.js';
-import { getBranches, getZones, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName, zonesNamedIn } from './branches.js';
+import { getBranches, getZones, fulfilmentDataDown, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName, zonesNamedIn } from './branches.js';
 import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js';
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
 import { branchPin, branchMapUrl } from './branchLocations.js';
@@ -120,12 +121,17 @@ const getPromotions = async () => {
   if (!config.promoCodes) return [];
   try {
     const promotions = await mdawra.getPromotions();
+    promotionsDown = false;
     return Array.isArray(promotions) ? promotions : [];
   } catch (error) {
+    // A website without promo codes (404) has none; one that did not answer may have some.
+    promotionsDown = error.status !== 404;
     if (error.status !== 404) console.error('[promo] could not load the promo codes', error.message);
     return [];
   }
 };
+// Whether the last read of the promo codes went unanswered: an order carrying a code is not accepted on a guess.
+let promotionsDown = false;
 
 /** Everything an order decision needs from the website, loaded together (each piece is cached). */
 const loadStore = async () => {
@@ -180,6 +186,11 @@ const orderBlocker = (session, settings, catalogue, branches = [], zones = []) =
   if (!paymentChoices(settings).length) return copy.noPaymentNow;
   settlePaymentMethod(session, settings);
   settleOrderType(session, settings);
+  // What the order is checked and priced against must have been read from the website: its branches for a pickup,
+  // its delivery areas for a delivery, its codes when the order carries one. A list it answered with counts, even
+  // an empty one. When it did not answer, nothing is assumed (no flat fee, no pickup without a branch).
+  const down = fulfilmentDataDown();
+  if ((session.orderType === 'PICKUP' && down.branches) || (session.orderType === 'DELIVERY' && down.zones) || (session.promoCode && promotionsDown)) return copy.cannotCheckNow;
   // An area outside every zone gets a clear "not yet" (and the list), rather than "I still need an area".
   if (session.orderType === 'DELIVERY' && zones.length && session.customer?.area && !deliveryZone(session, zones)) {
     return copy.areaNotCovered(session.customer.area, zones.map((z) => zoneName(z, session.lang)));
@@ -193,6 +204,8 @@ const orderBlocker = (session, settings, catalogue, branches = [], zones = []) =
   if (zone && zone.branch?.openNow === false) return copy.zoneBranchClosed(zoneName(zone, session.lang), zone.branch?.nextOpen?.time || null);
   const minimum = Number(zone?.minimumOrder ?? settings.minimumOrder ?? 0);
   const { subtotal } = priceCart(session.cart, catalogue);
+  // A price, a fee or a minimum that is not a number cannot be shown or agreed to.
+  if (![minimum, subtotal, Number(zone?.deliveryFee ?? settings.deliveryFee ?? 0)].every(Number.isFinite)) return copy.cannotCheckNow;
   if (subtotal < minimum) return copy.minimumOrder(minimum);
   return null;
 };
@@ -452,14 +465,14 @@ const completeOrder = async (attempt, received) => {
   let reply;
   if (terms.paymentMethod !== 'ONLINE') {
     orders.track({ order, phone, lang, paymentMethod: terms.paymentMethod, pickupBranch });
-    await orders.notifyKitchen(kitchenText);
+    await orders.notifyKitchen(kitchenText, { kind: 'new-order', subject: order.id });
     reply = copy.orderPlaced(order.orderNumber, total, items);
   } else if (payment.viaWebsite()) {
     const url = usableUrl(order.paymentUrl);
     if (order.paymentStatus === 'PAID') {
       // The website itself says it is paid.
       orders.track({ order, phone, lang, paymentMethod: 'ONLINE', pickupBranch, paid: true });
-      await orders.notifyKitchen(`${kitchenText}\nPAID online — start preparing.`);
+      await orders.notifyKitchen(`${kitchenText}\nPAID online — start preparing.`, { kind: 'new-order', subject: order.id });
       reply = copy.orderPlaced(order.orderNumber, total, items);
     } else if (url) {
       // It waits on the website's payment page, unseen by the kitchen, until it is paid.
@@ -745,12 +758,32 @@ const paymentLinkReply = async (session) => {
   return copy.noOrderToPay;
 };
 
+/**
+ * Alerts the team number and says how that went, so the customer is told what really happened: 'sent' (WhatsApp
+ * took the alert), 'failed' (it refused it for now; it is tried again, but nothing is promised) or 'none' (no team
+ * number is set). An alert that was taken and later turns out not to have been delivered gets the customer a
+ * correction with the restaurant's phone.
+ */
+const alertTeam = async (session, text, kind) => {
+  const { contact } = await teamContact(session.lang);
+  const correction = { to: session.phone, message: { type: 'text', text: t(session.lang).teamUnreachable(contact) } };
+  const { outcome } = await orders.notifyKitchen(text, { kind, fallback: correction });
+  return { contact, outcome };
+};
+
+/** "Someone will get back to you" only when the alert went out; the restaurant's phone otherwise. */
+const handoffReply = async (session, text) => {
+  const { contact, outcome } = await alertTeam(session, t('en').kitchenHuman(session.phone, text), 'handoff');
+  return outcome === 'failed' ? t(session.lang).teamUnreachable(contact) : t(session.lang).humanHandoff(contact, outcome === 'sent');
+};
+
 /** Logs the complaint, alerts the team and gives the customer a reference. */
 const logComplaint = async (session, text) => {
+  const copy = t(session.lang);
   const record = orders.recordComplaint({ phone: session.phone, name: session.customer?.name || session.waName, orderNumber: session.lastOrderNumber, text });
-  await orders.notifyKitchen(t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text));
-  const { contact, alerted } = await teamContact(session.lang);
-  return t(session.lang).complaintLogged(record.ref, contact, alerted);
+  const { contact, outcome } = await alertTeam(session, t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text), 'complaint');
+  // The complaint is logged either way; who will see it soon depends on whether the alert went out.
+  return outcome === 'failed' ? `${copy.complaintLogged(record.ref, null, false)} ${copy.teamUnreachable(contact)}` : copy.complaintLogged(record.ref, contact, outcome === 'sent');
 };
 
 const MENU_WORDS = /^(main menu|options|help|القائمة|قائمة|القائمة الرئيسية|مساعدة)[\s!.؟?]*$/i;
@@ -783,11 +816,7 @@ const handleMenu = async (session, { replyId, text }) => {
     session.complaint = { stage: 'DESCRIBE' };
     return copy.complaintAsk;
   }
-  if (replyId === 'menu:team') {
-    await orders.notifyKitchen(t('en').kitchenHuman(session.phone, 'Tapped "Talk to our team"'));
-    const { contact, alerted } = await teamContact(session.lang);
-    return copy.humanHandoff(contact, alerted);
-  }
+  if (replyId === 'menu:team') return handoffReply(session, 'Tapped "Talk to our team"');
   const category = /^cat:(.+):(\d+)$/.exec(replyId || '');
   if (category) return itemsMenu(session.lang, category[1], Number(category[2]));
   if (!replyId && MENU_WORDS.test(typed)) return mainMenu(session.lang);
@@ -979,13 +1008,10 @@ export const runAgent = async (session, text) => {
       parts[0] = null;
       parts.push(await orderStatus(session));
       break;
-    case 'human': {
-      await orders.notifyKitchen(t('en').kitchenHuman(session.phone, text));
-      const { contact, alerted } = await teamContact(session.lang);
+    case 'human':
       parts[0] = null;
-      parts.push(t(session.lang).humanHandoff(contact, alerted));
+      parts.push(await handoffReply(session, text));
       break;
-    }
     case 'place_order':
       // The model can ask for the summary; it can never place the order. Only the customer's own yes does that:
       // the Confirm button of this summary, or a plain yes right after it (see processInbound).
@@ -1087,10 +1113,10 @@ export const handleAfterSales = async (session, { text, replyId, picked = false 
     const entry = orders.get(buttonMatch[2]);
     if (!entry || entry.phone !== session.phone) return null;
     if (buttonMatch[1] === 'notreceived') {
-      await orders.notifyKitchen(t('en').kitchenProblem(entry.orderNumber, entry.phone));
+      const { contact, outcome } = await alertTeam(session, t('en').kitchenProblem(entry.orderNumber, entry.phone), 'not-received');
       orders.untrack(entry.id);
-      const { contact, alerted } = await teamContact(session.lang);
-      return copy.receiptProblem(contact, alerted);
+      // "I have alerted the restaurant" only when the alert went out.
+      return copy.receiptProblem(contact, outcome === 'sent');
     }
     session.feedback = { orderId: entry.id, stage: 'RATING' };
     return `${copy.receiptThanks} ${copy.askRating}`;
@@ -1191,9 +1217,89 @@ const inTurn = (phone, task) => {
   return run;
 };
 
+/**
+ * `eventId` is the message's id in the inbound log (inbox.js), when it came through the webhook or the menu page.
+ * It is put on the conversation before anything changes and moved to `handled` when the turn is over, and the
+ * conversation is saved with it: after a restart that tells whether the message left anything behind (`recover`).
+ */
 export const handleInbound = (input) => {
-  if (overLimit(input.phone, input.waName)) return Promise.resolve();
-  return inTurn(input.phone, () => processInbound(input).catch((error) => apologise(input.phone, error)));
+  const { eventId = null } = input;
+  if (overLimit(input.phone, input.waName)) {
+    if (eventId) inbox.done(eventId);
+    return Promise.resolve();
+  }
+  return inTurn(input.phone, async () => {
+    if (!eventId) return processInbound(input).catch((error) => apologise(input.phone, error));
+    sessions.get(input.phone, input.waName).inFlight = eventId;
+    inbox.start(eventId);
+    try {
+      return await processInbound(input).catch((error) => apologise(input.phone, error));
+    } finally {
+      const session = sessions.get(input.phone);
+      session.inFlight = null;
+      session.handled = eventId;
+      sessions.save(session);
+      sessions.flushNow();
+      inbox.done(eventId);
+    }
+  });
+};
+
+/**
+ * After a restart: picks up what was under way when the service stopped (needs DATA_DIR; without it there is
+ * nothing to pick up). Exported so tests can stand in for a restart.
+ *
+ * - An order that was being sent: nobody saw the website's answer. It is already UNCERTAIN (checkouts.js); here
+ *   the customer and the team are told, as they would have been.
+ * - A message that was waiting its turn is handled now, in the order it arrived, if it is recent enough.
+ * - A message that was being handled: if the conversation was saved after it, it is done. If nothing of it was
+ *   saved, it is handled again. If it was saved halfway (an item may already be in the cart), handling it again
+ *   could do things twice, so the customer is asked to send it again instead.
+ */
+export const recover = async ({ now = Date.now() } = {}) => {
+  const summary = { ordersToCheck: 0, replayed: 0, askedAgain: 0 };
+  for (const attempt of checkouts.interrupted()) {
+    summary.ordersToCheck += 1;
+    await tellCustomer(attempt, t(attempt.lang).orderUnsure(contactText(attempt.context?.contact, attempt.lang)));
+    await orders.notifyKitchen(t('en').kitchenUncertain(attempt.payload.customerName, attempt.phone, attempt.terms.total), { kind: 'check-needed' });
+    checkouts.noticed(attempt);
+  }
+  const { pending, interrupted } = inbox.takeLeftover();
+  const replay = [...pending];
+  const askAgain = new Set();
+  for (const event of interrupted) {
+    const session = sessions.peek(event.phone);
+    if (session?.handled === event.id) inbox.done(event.id);
+    else if (session?.inFlight === event.id) {
+      session.inFlight = null;
+      sessions.save(session);
+      askAgain.add(event.phone);
+      inbox.done(event.id);
+    } else replay.push(event);
+  }
+  const waiting = [];
+  for (const event of replay.sort((a, b) => a.at - b.at)) {
+    // Too old to answer, or behind a message that cannot be handled again: asked for again with it.
+    if (askAgain.has(event.phone) || now - event.at > config.inbound.replayMinutes * 60 * 1000) {
+      askAgain.add(event.phone);
+      inbox.done(event.id);
+      continue;
+    }
+    summary.replayed += 1;
+    waiting.push(handleInbound({ ...event.input, phone: event.phone, eventId: event.id }).catch((error) => console.error('[recover] failed handling message', event.id, error.message)));
+  }
+  for (const phone of askAgain) {
+    // An order of theirs that was being sent has been spoken for above: one message is enough.
+    if (checkouts.openFor(phone)) continue;
+    summary.askedAgain += 1;
+    try {
+      await wa.sendText(phone, t(sessions.get(phone).lang).interrupted);
+    } catch (error) {
+      console.error('[recover] could not ask a customer to send their message again', error.message);
+    }
+  }
+  await Promise.all(waiting);
+  return summary;
 };
 
 const tellCustomer = async (attempt, text) => {

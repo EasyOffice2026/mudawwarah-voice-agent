@@ -220,8 +220,12 @@ export const downloadMedia = async (mediaId) => {
   return { buffer: Buffer.from(await file.arrayBuffer()), mimeType: info.mime_type || 'audio/ogg' };
 };
 
+/**
+ * Whether a webhook body was signed by Meta with the app secret. Without a secret nothing can be checked, so
+ * nothing passes: the webhook answers 503 until WHATSAPP_APP_SECRET is set (see app.js).
+ */
 export const verifySignature = (rawBody, signatureHeader) => {
-  if (!config.whatsapp.appSecret) return true;
+  if (!config.whatsapp.appSecret) return false;
   if (!signatureHeader || !rawBody) return false;
   const expected = `sha256=${crypto.createHmac('sha256', config.whatsapp.appSecret).update(rawBody).digest('hex')}`;
   const a = Buffer.from(expected);

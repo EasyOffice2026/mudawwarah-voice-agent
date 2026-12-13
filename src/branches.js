@@ -8,12 +8,21 @@ import { wordsOf, editDistance, sameWord } from './words.js';
 
 const KUWAIT_OFFSET_MINUTES = 180;
 
-/** Branches are optional: without them (or if the API fails) pickup works without choosing one. */
+// Whether the last read of each list got an answer from the website. An empty list is an answer ("no branches",
+// "no delivery areas set up"), and so is a 404 from a website that has no such list. No answer is neither: the
+// menus still work from it, but no order is accepted on a guess (flow.js, orderBlocker).
+const answered = { branches: true, zones: true };
+/** Which of the two lists an order depends on could not be read just now. */
+export const fulfilmentDataDown = () => ({ branches: !answered.branches, zones: !answered.zones });
+
+/** Branches are optional: a website without them lets pickup work without choosing one. */
 export const getBranches = async () => {
   try {
     const branches = await mdawra.getPickupLocations();
+    answered.branches = true;
     return (Array.isArray(branches) ? branches : []).filter((b) => b.isActive !== false);
   } catch (error) {
+    answered.branches = error.status === 404;
     console.error('[branches] could not load pickup branches', error.message);
     return [];
   }
@@ -87,8 +96,10 @@ export const nextOpening = (branch, now = new Date()) => {
 export const getZones = async () => {
   try {
     const zones = await mdawra.getZones();
+    answered.zones = true;
     return Array.isArray(zones) ? zones.filter((z) => z.isActive !== false) : [];
   } catch (error) {
+    answered.zones = error.status === 404;
     if (error.status !== 404) console.error('[zones] could not load delivery zones', error.message);
     return [];
   }

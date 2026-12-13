@@ -1,7 +1,6 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
 import { config } from './config.js';
+import { readJson, writeJson } from './storage.js';
 
 /**
  * Checkout attempts: one record per order sent to the website, written to disk BEFORE the request goes out.
@@ -16,7 +15,7 @@ import { config } from './config.js';
  * With DATA_DIR the file survives a restart; a request that was out when the process stopped is UNCERTAIN.
  */
 
-const FILE = config.dataDir ? path.join(config.dataDir, 'checkouts.json') : null;
+const NAME = 'checkouts.json';
 const attempts = new Map();
 const OPEN = ['SUBMITTING', 'UNCERTAIN'];
 // Settled attempts are kept a few days for looking into a complaint, then dropped.
@@ -26,32 +25,33 @@ const persist = () => {
   for (const [key, attempt] of attempts) {
     if (!OPEN.includes(attempt.state) && Date.now() - (attempt.settledAt || attempt.createdAt) > KEEP_SETTLED_MS) attempts.delete(key);
   }
-  if (!FILE) return;
-  try {
-    fs.mkdirSync(path.dirname(FILE), { recursive: true });
-    // Written in one piece and renamed, so a crash mid-write cannot leave half a file.
-    fs.writeFileSync(`${FILE}.tmp`, JSON.stringify(Object.fromEntries(attempts)));
-    fs.renameSync(`${FILE}.tmp`, FILE);
-  } catch (error) {
-    console.error('[checkouts] could not write', FILE, error.message);
-  }
+  // Written in one piece and renamed (storage.js), so a crash mid-write cannot leave half a file.
+  writeJson(NAME, Object.fromEntries(attempts));
 };
 
 /** Reads the saved attempts (at start, and in tests that stand in for a restart). */
 export const load = () => {
   attempts.clear();
-  if (!FILE || !fs.existsSync(FILE)) return;
-  try {
-    for (const [key, attempt] of Object.entries(JSON.parse(fs.readFileSync(FILE, 'utf8')))) {
-      // The process stopped while the request was out: nobody saw the answer.
-      if (attempt.state === 'SUBMITTING') Object.assign(attempt, { state: 'UNCERTAIN', reason: 'the service restarted while the order was being sent' });
-      attempts.set(key, attempt);
+  let changed = false;
+  for (const [key, attempt] of Object.entries(readJson(NAME, {}))) {
+    // The process stopped while the request was out: nobody saw the answer, and nobody was told. `interrupted`
+    // stays on the attempt until the customer and the team have been (see `recover` in flow.js).
+    if (attempt.state === 'SUBMITTING') {
+      Object.assign(attempt, { state: 'UNCERTAIN', reason: 'the service restarted while the order was being sent', interrupted: true });
+      changed = true;
     }
-  } catch (error) {
-    console.error('[checkouts] could not read', FILE, error.message);
+    attempts.set(key, attempt);
   }
+  if (changed) persist();
 };
 load();
+
+/** Attempts cut off by a restart whose customer has not been told yet. */
+export const interrupted = () => [...attempts.values()].filter((a) => a.state === 'UNCERTAIN' && a.interrupted);
+export const noticed = (attempt) => {
+  attempt.interrupted = false;
+  persist();
+};
 
 /**
  * Records the order about to be sent. `terms` is what the customer agreed to (the review's snapshot), `payload`

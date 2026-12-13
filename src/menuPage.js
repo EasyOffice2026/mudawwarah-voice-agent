@@ -4,8 +4,10 @@
  * phone's browser: WhatsApp has no in-app browser on iPhone). "Send order" posts the cart back here, returns the customer to the chat, and the chat
  * carries on. It needs no Meta approval, unlike the catalogue or WhatsApp Flows.
  *
- * Each link is signed for one customer's phone number and expires, so a cart can
- * only ever reach the chat it was opened from. Prices are never taken from the
+ * Each link is made for one customer and expires, so a cart can only ever reach the chat it was opened from. The
+ * link is opaque: the number, the expiry and the link's own id are sealed inside it (AES-256-GCM) with a key that
+ * comes from MENU_LINK_SECRET or the WhatsApp app secret, so nothing in the address says whose it is and nothing in
+ * it can be changed. Without one of those secrets there is no menu page at all. Prices are never taken from the
  * page: the cart holds item IDs, option IDs and quantities, and Mdawra prices the order.
  */
 import crypto from 'crypto';
@@ -14,25 +16,53 @@ import { optionGroups } from './agent.js';
 
 const LINK_HOURS = 24;
 
-export const isMenuPageEnabled = () => config.menuPage.enabled && /^https:\/\//.test(config.publicUrl);
-
-const secret = () => config.menuPage.secret || config.whatsapp.appSecret || config.adminToken || 'mudawwarah-menu';
-const sign = (value) => crypto.createHmac('sha256', secret()).update(value).digest('base64url').slice(0, 32);
-
-/** A link token for this phone: "<phone>.<expiry>.<signature>", URL-safe. */
-export const createMenuToken = (phone, now = Date.now()) => {
-  const body = `${String(phone).replace(/\D/g, '')}.${Math.floor(now / 1000) + LINK_HOURS * 3600}`;
-  return `${body}.${sign(body)}`;
+/** The key the links are sealed with, or null when no secret is set: a built-in default would let anyone make links. */
+const linkKey = () => {
+  const secret = config.menuPage.secret || config.whatsapp.appSecret;
+  return secret ? crypto.createHash('sha256').update(`menu-link:v2:${secret}`).digest() : null;
 };
 
-/** The phone number a token was issued for, or null when it is forged, malformed or expired. */
-export const verifyMenuToken = (token, now = Date.now()) => {
-  const match = /^(\d{6,15})\.(\d{9,11})\.([A-Za-z0-9_-]{32})$/.exec(String(token || ''));
-  if (!match) return null;
-  const expected = sign(`${match[1]}.${match[2]}`);
-  if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(match[3]))) return null;
-  if (Number(match[2]) * 1000 < now) return null;
-  return match[1];
+/** The feature is on, the service has a public https address, and there is a secret to seal the links with. */
+export const isMenuPageEnabled = () => config.menuPage.enabled && /^https:\/\//.test(config.publicUrl) && Boolean(linkKey());
+
+/** A link token for this phone: opaque and URL-safe. Inside: the number, when it expires, and the link's own id. */
+export const createMenuToken = (phone, now = Date.now()) => {
+  const key = linkKey();
+  if (!key) throw new Error('menu links need MENU_LINK_SECRET or WHATSAPP_APP_SECRET');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const inside = JSON.stringify({ p: String(phone).replace(/\D/g, ''), e: Math.floor(now / 1000) + LINK_HOURS * 3600, i: crypto.randomBytes(6).toString('base64url') });
+  const sealed = Buffer.concat([cipher.update(inside, 'utf8'), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), sealed]).toString('base64url');
+};
+
+/** What a token holds ({ phone, id, expires }), or null when it is forged, malformed, expired or no secret is set. */
+export const readMenuToken = (token, now = Date.now()) => {
+  const key = linkKey();
+  if (!key || !/^[A-Za-z0-9_-]{60,400}$/.test(String(token || ''))) return null;
+  try {
+    const raw = Buffer.from(String(token), 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, raw.subarray(0, 12));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    const inside = JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'));
+    if (!/^\d{6,15}$/.test(String(inside.p)) || !(Number(inside.e) * 1000 >= now)) return null;
+    return { phone: String(inside.p), id: String(inside.i), expires: Number(inside.e) * 1000 };
+  } catch {
+    return null;
+  }
+};
+
+/** The phone number a token was issued for, or null (see readMenuToken). */
+export const verifyMenuToken = (token, now = Date.now()) => readMenuToken(token, now)?.phone || null;
+
+/**
+ * The id of one press of "Send order". The page makes one and keeps it until the cart changes, so a second tap or
+ * a retry after a lost answer carries the same id and the cart reaches the chat once. A page that sends none gets
+ * one made from the cart itself.
+ */
+export const submissionId = (body) => {
+  const given = String(body?.submission || '');
+  return /^[A-Za-z0-9_-]{8,64}$/.test(given) ? given : crypto.createHash('sha256').update(JSON.stringify(body?.items ?? null)).digest('hex').slice(0, 32);
 };
 
 export const menuPageUrl = (phone) => `${config.publicUrl}/m/${createMenuToken(phone)}`;
@@ -218,6 +248,9 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
   // A cart line is an item with its chosen options: the same item with other options is another line.
   const keyOf = (id, opts) => id + '|' + opts.slice().sort().join(',');
   const cart = new Map();
+  // One id per version of the cart: a second tap on "Send order", or a retry, is the same order to the server.
+  const newId = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
+  let submission = newId();
   D.cart.forEach((l) => { if (items.has(l.id) && l.qty > 0) cart.set(keyOf(l.id, l.opts || []), { id: l.id, qty: l.qty, opts: l.opts || [] }); });
   const optionOf = (i, oid) => { for (const g of i.groups) for (const o of g.options) if (o.id === oid) return o; return null; };
   const unitOf = (l) => { const i = items.get(l.id); return l.opts.reduce((sum, oid) => { const o = optionOf(i, oid); return sum + (o ? o.price : 0); }, i.price); };
@@ -363,6 +396,7 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
   };
   function set(key, line) {
     if (line.qty > 0) cart.set(key, line); else cart.delete(key);
+    submission = newId();
     document.querySelectorAll('[data-for="' + line.id + '"]').forEach((box) => box.replaceWith(control(line.id)));
     refresh();
   }
@@ -401,7 +435,7 @@ export const renderMenuPage = ({ categories, cart = [], lang = 'en', token, mini
       const res = await fetch(location.pathname.replace(/\\/$/, '') + '/order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: Array.from(cart.values()).map((l) => ({ id: l.id, qty: l.qty, opts: l.opts })) }),
+        body: JSON.stringify({ submission, items: Array.from(cart.values()).map((l) => ({ id: l.id, qty: l.qty, opts: l.opts })) }),
       });
       if (res.status === 403) throw new Error(T.expired);
       const body = await res.json().catch(() => ({}));

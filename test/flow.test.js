@@ -1907,3 +1907,140 @@ test('a payment link that cannot be made leaves the order unpaid and the kitchen
     config.payment.myfatoorah.apiKey = before.key;
   }
 });
+
+// ---- The website's lists: an empty answer is an answer, no answer is not ----
+
+/** Stands in for the website on GET requests whose address contains `fragment`. Returns a restore function. */
+const onGet = (fragment, answer) => {
+  const mocked = globalThis.fetch;
+  globalThis.fetch = (url, init = {}) => ((init.method || 'GET') === 'GET' && String(url).includes(fragment) ? Promise.resolve(answer()) : mocked(url, init));
+  return () => {
+    globalThis.fetch = mocked;
+  };
+};
+const busy = () => new Response(JSON.stringify({ error: 'We are busy' }), { status: 503 });
+const CANNOT_CHECK = 'I cannot reach the restaurant\'s system right now to check delivery and prices, so I have not placed your order. Your cart is saved: please send "my order" again in a few minutes.';
+
+test('delivery areas the website did not answer with: no order is taken on a guess. An empty list is an answer', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  const restore = onGet('/zones', busy);
+  try {
+    await quietly(() => openReview());
+  } finally {
+    restore();
+  }
+  // Before, a missing list was read as "no areas set up": any area at the flat fee.
+  assert.equal(lastTo().text, CANNOT_CHECK);
+  assert.equal(lastTo().type, 'text', 'no Confirm button');
+  assert.equal(sessions.get(PHONE).review, null);
+  assert.equal(sessions.get(PHONE).cart.length, 1, 'the cart is kept');
+
+  // The website answers again, with no areas at all: that is its answer, and the flat fee applies.
+  await openReview();
+  assert.match(lastTo().text, /Delivery fee: 1\.000 KWD[\s\S]*\nTotal: 4\.000 KWD\n/);
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+  assert.equal(createdOrders[0].zoneId, undefined);
+
+  // A list in an unexpected shape is no answer either.
+  sessions.clearAll();
+  checkouts.clearAll();
+  mdawra.clearCache();
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  const odd = onGet('/zones', () => new Response(JSON.stringify({ zones: [] }), { status: 200 }));
+  try {
+    await quietly(() => openReview());
+  } finally {
+    odd();
+  }
+  assert.equal(lastTo().text, CANNOT_CHECK);
+});
+
+test('while the website does not answer, its last copy of the areas is used only for a while; a copy too old stops the order between summary and yes', async () => {
+  const before = { cache: config.mdawra.cacheSeconds, stale: config.mdawra.staleSeconds };
+  zones = [ZONE('Salmiya', 'السالمية')];
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  // Every read asks the website again, as it would once the cached copy has run out.
+  config.mdawra.cacheSeconds = 0;
+  await openReview();
+  const button = confirmId();
+  const restore = onGet('/zones', busy);
+  try {
+    // The website stops answering and the copy is older than allowed: the yes places nothing.
+    config.mdawra.staleSeconds = 0;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await quietly(() => handleInbound({ phone: PHONE, replyId: button, text: 'Confirm order' }));
+    assert.equal(createdOrders.length, 0);
+    assert.equal(lastTo().text, CANNOT_CHECK);
+    assert.equal(sessions.get(PHONE).cart.length, 1);
+
+    // Still down, but the copy is recent enough (15 minutes by default): the order goes on with it, and the
+    // website prices the real order itself.
+    config.mdawra.staleSeconds = 900;
+    await quietly(() => openReview());
+    assert.match(lastTo().text, /Delivery fee: 0\.500 KWD/);
+    await quietly(() => handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' }));
+    assert.equal(createdOrders.length, 1);
+    assert.equal(createdOrders[0].zoneId, 'z-Salmiya');
+  } finally {
+    restore();
+    config.mdawra.cacheSeconds = before.cache;
+    config.mdawra.staleSeconds = before.stale;
+  }
+});
+
+test('a pickup needs the branch list, and an order with a code needs the codes: unanswered, neither is guessed', async () => {
+  branches = [JAHRA];
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }], customer: { name: 'Sara', area: null, block: null, street: null, building: null, notes: null }, orderType: 'PICKUP', pickupLocationId: 'b-jahra', paymentMethod: 'CASH' });
+  let restore = onGet('/pickup-locations', busy);
+  try {
+    await quietly(() => openReview());
+  } finally {
+    restore();
+  }
+  assert.equal(lastTo().text, CANNOT_CHECK);
+  assert.equal(sessions.get(PHONE).pickupLocationId, 'b-jahra', 'the chosen branch is kept');
+  await openReview();
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+  assert.equal(createdOrders[0].pickupLocationId, 'b-jahra');
+
+  // The code is neither applied from memory nor dropped as "ended" while the codes cannot be read.
+  sessions.clearAll();
+  checkouts.clearAll();
+  mdawra.clearCache();
+  promotions = PROMOS;
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { cart: [{ menuItemId: 'item-shawarma', quantity: 4, optionIds: ['opt-garlic'] }], promoCode: 'MDAWRA2' });
+  restore = onGet('/promotions', busy);
+  try {
+    await quietly(() => openReview());
+  } finally {
+    restore();
+  }
+  assert.equal(lastTo().text, CANNOT_CHECK);
+  assert.equal(sessions.get(PHONE).promoCode, 'MDAWRA2');
+  await openReview();
+  assert.match(lastTo().text, /Discount \(code MDAWRA2\): −2\.000 KWD/);
+});
+
+test('settings the website did not really answer with, or a fee that is not a number, stop the order', async () => {
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
+  let restore = onGet('/settings', () => new Response(JSON.stringify({ ...settings, deliveryFee: 'ask the driver' }), { status: 200 }));
+  try {
+    await openReview();
+  } finally {
+    restore();
+  }
+  assert.equal(lastTo().text, CANNOT_CHECK);
+
+  mdawra.clearCache();
+  restore = onGet('/settings', () => new Response('[]', { status: 200 }));
+  try {
+    modelTurns.push(turn('en', 'ok', { action: 'place_order' }));
+    await quietly(() => handleInbound({ phone: PHONE, text: 'that is all' }).catch(() => {}));
+  } finally {
+    restore();
+  }
+  assert.equal(lastTo().text, 'Sorry, something went wrong on our side. Please send that again in a moment.');
+  assert.equal(createdOrders.length, 0);
+});

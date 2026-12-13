@@ -173,3 +173,121 @@ test('the number the bot answers on is learned from the webhook', async () => {
   assert.equal(wa.isOwnNumber('+965 22001111'), false);
   assert.equal(wa.isOwnNumber(''), false);
 });
+
+// ---- Webhook: signed by Meta or refused, written down before it is acknowledged ----
+
+const post = (body, signature = sign(body)) => fetch(`${base}/webhook`, { method: 'POST', headers: { 'content-type': 'application/json', ...(signature ? { 'x-hub-signature-256': signature } : {}) }, body });
+const settle = (ms = 60) => new Promise((resolve) => setTimeout(resolve, ms));
+const silenced = async (run) => {
+  const logged = [];
+  const realError = console.error;
+  console.error = (...args) => logged.push(args.join(' '));
+  try {
+    await run();
+  } finally {
+    console.error = realError;
+  }
+  return logged;
+};
+const outbound = () => calls.filter((c) => c.url.includes('/12345/messages') || c.url.includes('/chat/completions'));
+
+test('without a signing secret the webhook refuses every request, signed or not, and handles nothing', async () => {
+  const { config } = await import('../src/config.js');
+  const body = webhookBody({ id: 'wamid.no-secret', from: '96566', type: 'text', text: { body: 'hi' } });
+  const emptyKey = `sha256=${crypto.createHmac('sha256', '').update(body).digest('hex')}`;
+  config.whatsapp.appSecret = '';
+  let logged;
+  try {
+    logged = await silenced(async () => {
+      for (const signature of [null, 'sha256=bad', sign(body), emptyKey]) {
+        const res = await post(body, signature);
+        assert.equal(res.status, 503);
+        assert.deepEqual(await res.json(), { error: 'webhook signing secret is not configured' });
+      }
+    });
+    assert.equal(wa.verifySignature(Buffer.from(body), emptyKey), false);
+  } finally {
+    config.whatsapp.appSecret = 'app-secret';
+  }
+  await settle();
+  assert.equal(outbound().length, 0, 'nothing was handled');
+  assert.match(logged[0], /WHATSAPP_APP_SECRET is not set/);
+
+  // With the secret set: an unsigned request is refused, and the message Meta sends again is taken in as new
+  // (nothing was remembered of the copies that were turned away).
+  assert.equal((await silenced(async () => assert.equal((await post(body, null)).status, 401))).length, 1);
+  assert.equal((await post(body)).status, 200);
+  await settle();
+  assert.equal(sentMessages(calls).filter((m) => m.to === '96566').length, 1);
+});
+
+test('a message is in the inbound log before the webhook answers; when it cannot be written, Meta is asked to send it again', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { config } = await import('../src/config.js');
+  const inbox = await import('../src/inbox.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mudawwarah-inbox-'));
+  const body = webhookBody({ id: 'wamid.kept', from: '96567', type: 'text', text: { body: 'hi' } });
+  try {
+    // A data folder that cannot be written (its path runs through a file).
+    fs.writeFileSync(path.join(dir, 'a-file'), '');
+    config.dataDir = path.join(dir, 'a-file', 'data');
+    await silenced(async () => assert.equal((await post(body)).status, 503));
+    await settle();
+    assert.equal(outbound().length, 0, 'a message that could not be written down is not acted on');
+
+    // Meta sends it again; this time it is written, acknowledged and handled.
+    config.dataDir = dir;
+    assert.equal((await post(body)).status, 200);
+    assert.match(fs.readFileSync(path.join(dir, 'inbox.log'), 'utf8'), /"t":"in","id":"wamid\.kept","phone":"96567"/);
+    await settle();
+    assert.equal(sentMessages(calls).filter((m) => m.to === '96567').length, 1);
+    assert.deepEqual(inbox.waiting(), [], 'handled to the end');
+
+    // And a third copy is recognised from the log.
+    assert.equal((await post(body)).status, 200);
+    await settle();
+    assert.equal(sentMessages(calls).filter((m) => m.to === '96567').length, 1);
+  } finally {
+    config.dataDir = null;
+    await settle(250);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('two messages in one webhook are handled in the order the customer sent them', async () => {
+  const body = JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '12345' }, contacts: [{ wa_id: '96568', profile: { name: 'Noor' } }], messages: [
+    { id: 'wamid.second', from: '96568', timestamp: '1790000002', type: 'text', text: { body: 'second thing' } },
+    { id: 'wamid.first', from: '96568', timestamp: '1790000001', type: 'text', text: { body: 'first thing' } },
+  ] } }] }] });
+  assert.equal((await post(body)).status, 200);
+  await settle(120);
+  const asked = calls.filter((c) => c.url.includes('/chat/completions')).map((c) => JSON.parse(c.init.body).messages.at(-1).content);
+  assert.deepEqual(asked, ['first thing', 'second thing']);
+});
+
+test('a delivery report in the webhook is matched to the notice it is about, and the team can see what was not delivered', async () => {
+  const notices = await import('../src/notices.js');
+  const mocked = globalThis.fetch;
+  let sent = 0;
+  globalThis.fetch = (url, init) => {
+    if (!String(url).includes('/12345/messages')) return mocked(url, init);
+    sent += 1;
+    return Promise.resolve(new Response(JSON.stringify({ messages: [{ id: `wamid.notice-${sent}` }] }), { status: 200 }));
+  };
+  const one = await notices.send({ to: '96555001234', kind: 'status-preparing', message: { type: 'text', text: 'Order MD-1 is being prepared.' } });
+  const two = await notices.send({ to: '96555001234', kind: 'status-delivered', message: { type: 'text', text: 'Order MD-1 has been delivered.' } });
+  const report = (statuses) => JSON.stringify({ entry: [{ changes: [{ field: 'messages', value: { metadata: { phone_number_id: '12345' }, statuses } }] }] });
+  assert.equal((await post(report([{ id: 'wamid.notice-1', status: 'delivered', recipient_id: '96555001234' }]))).status, 200);
+  assert.equal(one.state, 'DELIVERED');
+  const logged = await silenced(async () => {
+    await post(report([{ id: 'wamid.notice-2', status: 'failed', recipient_id: '96555001234', errors: [{ code: 131047, title: 'Re-engagement message' }] }]));
+  });
+  assert.equal(two.state, 'FAILED');
+  assert.ok(logged.includes('[webhook] it was the status-delivered notice; it will not be sent again'));
+
+  assert.equal((await fetch(`${base}/notices`)).status, 401);
+  const listed = await (await fetch(`${base}/notices`, { headers: { authorization: 'Bearer admin-secret' } })).json();
+  assert.deepEqual(listed.map((n) => [n.kind, n.to, n.state, n.error]), [['status-delivered', '…1234', 'FAILED', '131047 Re-engagement message']]);
+});
