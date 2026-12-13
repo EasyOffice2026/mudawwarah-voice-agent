@@ -18,11 +18,31 @@ export const config = {
   promoCodes: process.env.PROMO_CODES !== 'false',
   // Corrections to where the pickup branches are: "Branch name=lat,lng" or "Branch name=https://…", "|" between them.
   branchLocations: process.env.BRANCH_LOCATIONS || '',
+  // Menu items that are a second listing of another item: "copyId=dishId", "|" between them (see menuCopies.js).
+  menuAliases: process.env.MENU_ALIASES || '',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
   mdawra: {
     apiUrl: (process.env.MDAWRA_API_URL || 'http://localhost:4000/api').replace(/\/$/, ''),
     tenant: process.env.MDAWRA_TENANT || 'mdawra',
     cacheSeconds: Number(process.env.MENU_CACHE_SECONDS || 120),
+    // While the website does not answer, the last copy of the menu, settings, branches, areas and codes is used,
+    // but only this long after it was read. Older than that, it is treated as not available.
+    staleSeconds: Number(process.env.MENU_STALE_SECONDS || 900),
+    // true only once the website answers a repeated Idempotency-Key with the first order instead of making a
+    // second one (it does not today): an order whose outcome is unknown is then sent again with the same key.
+    idempotentOrders: process.env.MDAWRA_IDEMPOTENT_ORDERS === 'true',
+  },
+  checkout: {
+    // How long an order summary can be confirmed; after that it is shown again with current prices.
+    reviewTtlMinutes: Number(process.env.REVIEW_TTL_MINUTES || 30),
+    // How long an order whose outcome is unknown blocks the customer's next one (see checkouts.js, holdMs).
+    holdMinutes: Number(process.env.CHECKOUT_HOLD_MINUTES || 15),
+    holdOnDeliveryMinutes: Number(process.env.CHECKOUT_HOLD_ON_DELIVERY_MINUTES || 180),
+  },
+  inbound: {
+    // After a restart, a message that was waiting is still answered if it is at most this old; an older one is
+    // not (an answer that late would only confuse), and the customer is asked to send it again.
+    replayMinutes: Number(process.env.INBOUND_REPLAY_MINUTES || 15),
   },
   whatsapp: {
     apiVersion: process.env.WHATSAPP_API_VERSION || 'v21.0',

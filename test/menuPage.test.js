@@ -5,21 +5,52 @@ import { config } from '../src/config.js';
 import * as sessions from '../src/sessions.js';
 import * as orders from '../src/orders.js';
 import * as mdawra from '../src/mdawra.js';
-import { createMenuToken, verifyMenuToken, cartFromPage, renderMenuPage } from '../src/menuPage.js';
+import { createMenuToken, verifyMenuToken, readMenuToken, isMenuPageEnabled, cartFromPage, renderMenuPage } from '../src/menuPage.js';
 import { handleInbound } from '../src/flow.js';
 
 const { app } = await import('../src/app.js');
 const PHONE = '96550001111';
+// The menu page exists only with a secret to seal its links with.
+config.menuPage.secret = 'link-secret';
 
-test('a menu link is signed for one phone, cannot be altered and expires after 24 hours', () => {
+const altered = (token, at = 50) => `${token.slice(0, at)}${token[at] === 'A' ? 'B' : 'A'}${token.slice(at + 1)}`;
+
+test('a menu link is opaque, made for one phone, cannot be altered and expires after 24 hours', () => {
   const now = Date.parse('2026-10-01T10:00:00Z');
   const token = createMenuToken(PHONE, now);
   assert.equal(verifyMenuToken(token, now), PHONE);
   assert.equal(verifyMenuToken(token, now + 23 * 3600 * 1000), PHONE);
   assert.equal(verifyMenuToken(token, now + 25 * 3600 * 1000), null, 'expired');
-  assert.equal(verifyMenuToken(token.replace(PHONE, '96550002222'), now), null, 'someone else\'s number');
-  assert.equal(verifyMenuToken(`${token.slice(0, -1)}x`, now), null, 'tampered signature');
+  // Nothing in the address says whose link it is, and two links for one customer are not alike.
+  assert.match(token, /^[A-Za-z0-9_-]{60,400}$/);
+  assert.equal(token.includes(PHONE), false);
+  assert.equal(Buffer.from(token, 'base64url').toString('latin1').includes(PHONE), false);
+  const second = createMenuToken(PHONE, now);
+  assert.notEqual(second, token);
+  assert.notEqual(readMenuToken(second, now).id, readMenuToken(token, now).id);
+  for (const at of [3, 20, 50, token.length - 2]) assert.equal(verifyMenuToken(altered(token, at), now), null, 'altered');
   assert.equal(verifyMenuToken('garbage', now), null);
+  assert.equal(verifyMenuToken(`${PHONE}.1790000000.${'a'.repeat(32)}`, now), null, 'the old readable format is no longer taken');
+
+  // Sealed with another secret, it opens nothing. With no secret at all there are no links and no menu page:
+  // nothing falls back to a built-in key.
+  try {
+    config.menuPage.secret = 'another-secret';
+    assert.equal(verifyMenuToken(token, now), null);
+    config.menuPage.secret = '';
+    assert.equal(config.whatsapp.appSecret, '');
+    assert.equal(verifyMenuToken(token, now), null);
+    assert.throws(() => createMenuToken(PHONE, now), /MENU_LINK_SECRET/);
+    config.menuPage.enabled = true;
+    assert.equal(isMenuPageEnabled(), false);
+    // The WhatsApp app secret is enough when no link secret is set.
+    config.whatsapp.appSecret = 'app-secret';
+    assert.equal(isMenuPageEnabled(), true);
+    assert.equal(verifyMenuToken(createMenuToken(PHONE, now), now), PHONE);
+  } finally {
+    config.menuPage.secret = 'link-secret';
+    config.whatsapp.appSecret = '';
+  }
 });
 
 test('the page cart becomes cart lines from the live menu; prices never come from the page', () => {
@@ -122,6 +153,7 @@ beforeEach(() => {
     'GET /categories': () => ({ json: menu }),
     'GET /settings': () => ({ json: settings }),
     'GET /pickup-locations': () => ({ json: [] }),
+    'GET /zones': () => ({ json: [] }),
     'POST /chat/completions': (_url, init) => {
       prompts.push(JSON.parse(init.body));
       return { json: { choices: [{ message: { content: JSON.stringify(modelTurns.shift()) } }] } };
@@ -190,10 +222,76 @@ test('"Send order" puts the cart in the chat, the agent carries on, and the page
   assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-cola', quantity: 1, optionIds: [] }]);
   assert.equal(prompts[1].messages.at(-1).content, '[Sent a cart from the menu page: 1 × Cola] [Also wanted, NOT in the cart yet because an option must be chosen first: 2 × Chicken Shawarma. Ask which option they want.]');
 
-  const forged = await fetch(`${base}/m/${createMenuToken('96559999999').replace('96559999999', PHONE)}/order`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"items":[{"id":"item-cola","qty":1}]}' });
+  const forged = await fetch(`${base}/m/${altered(createMenuToken(PHONE))}/order`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"items":[{"id":"item-cola","qty":1}]}' });
   assert.equal(forged.status, 403);
   const empty = await fetch(`${base}/m/${createMenuToken(PHONE)}/order`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"items":[]}' });
   assert.equal(empty.status, 400);
+});
+
+test('one press of "Send order" is one cart in the chat: a second tap or a retry with the same id changes nothing', async () => {
+  Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+  const link = `${base}/m/${createMenuToken(PHONE)}/order`;
+  const send = (body) => fetch(link, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const press = { submission: 'press-0001-abcdef', items: [{ id: 'item-cola', qty: 2 }] };
+  modelTurns.push(turn('Two colas. Anything else?'));
+  const first = await send(press);
+  assert.deepEqual(await first.json(), { ok: true, whatsapp: 'https://wa.me/15551783581' });
+  // The same press again (the answer was lost on the way, or the button was tapped twice).
+  const again = await send(press);
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), { ok: true, whatsapp: 'https://wa.me/15551783581', duplicate: true });
+  assert.equal(prompts.length, 1, 'the chat heard of the cart once');
+  assert.equal(sentTexts(calls).filter((m) => m.to === PHONE).length, 1);
+
+  // The customer changes the cart: the page sends a new id, and that is a new cart for the chat.
+  modelTurns.push(turn('Three colas now.'));
+  const changed = await send({ submission: 'press-0002-abcdef', items: [{ id: 'item-cola', qty: 3 }] });
+  assert.deepEqual(await changed.json(), { ok: true, whatsapp: 'https://wa.me/15551783581' });
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-cola', quantity: 3, optionIds: [] }]);
+
+  // The same id on another customer's link is that customer's own press.
+  Object.assign(sessions.get('96550002222'), { greeted: true, lang: 'en' });
+  modelTurns.push(turn('Two colas for you.'));
+  const other = await fetch(`${base}/m/${createMenuToken('96550002222')}/order`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(press) });
+  assert.deepEqual(await other.json(), { ok: true, whatsapp: 'https://wa.me/15551783581' });
+
+  // A press that failed on the way to the chat can be sent again with the same id.
+  const mocked = globalThis.fetch;
+  let down = true;
+  globalThis.fetch = (url, init) => (down && String(url).includes('/12345/messages') ? Promise.resolve(new Response(JSON.stringify({ error: { message: 'send refused' } }), { status: 500 })) : mocked(url, init));
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    const failing = { submission: 'press-0003-abcdef', items: [{ id: 'item-cola', qty: 1 }] };
+    modelTurns.push(turn('One cola.'));
+    assert.equal((await send(failing)).status, 502);
+    down = false;
+    modelTurns.push(turn('One cola.'));
+    assert.deepEqual(await (await send(failing)).json(), { ok: true, whatsapp: 'https://wa.me/15551783581' });
+  } finally {
+    console.error = realError;
+    globalThis.fetch = mocked;
+  }
+});
+
+test('both menu page routes exist only while the feature is on and there is a secret to seal its links with', async () => {
+  const token = createMenuToken(PHONE);
+  const open = () => fetch(`${base}/m/${token}`);
+  const order = () => fetch(`${base}/m/${token}/order`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"items":[{"id":"item-cola","qty":1}]}' });
+  assert.equal((await open()).status, 200);
+  try {
+    config.menuPage.enabled = false;
+    assert.deepEqual([(await open()).status, (await order()).status], [404, 404], 'MENU_PAGE=false');
+    config.menuPage.enabled = true;
+    config.menuPage.secret = '';
+    assert.deepEqual([(await open()).status, (await order()).status], [404, 404], 'no secret');
+  } finally {
+    config.menuPage.enabled = true;
+    config.menuPage.secret = 'link-secret';
+  }
+  assert.equal(sessions.get(PHONE).cart.length, 0, 'nothing reached the chat');
+  assert.equal(sentMessages(calls).length, 0);
 });
 
 test('if the button message is refused, the link is sent as plain text', async () => {

@@ -1,6 +1,5 @@
-import fs from 'fs';
-import path from 'path';
 import { config } from './config.js';
+import { fileFor, readJson, writeJson } from './storage.js';
 
 /**
  * Per-customer conversation state, keyed by WhatsApp number.
@@ -11,30 +10,27 @@ import { config } from './config.js';
  * without a database.
  */
 
-const FILE = config.dataDir ? path.join(config.dataDir, 'sessions.json') : null;
+const NAME = 'sessions.json';
 const store = new Map();
 
-const load = () => {
-  if (!FILE || !fs.existsSync(FILE)) return;
-  try {
-    for (const [phone, session] of Object.entries(JSON.parse(fs.readFileSync(FILE, 'utf8')))) store.set(phone, session);
-  } catch (error) {
-    console.error('[sessions] could not read persisted sessions', error.message);
-  }
+/** Reads the saved conversations (at start, and in tests that stand in for a restart). */
+export const load = () => {
+  store.clear();
+  for (const [phone, session] of Object.entries(readJson(NAME, {}))) store.set(phone, session);
 };
 
+const write = () => writeJson(NAME, Object.fromEntries(store));
 let flushTimer = null;
 const flush = () => {
-  if (!FILE) return;
+  if (!fileFor(NAME)) return;
   clearTimeout(flushTimer);
-  flushTimer = setTimeout(() => {
-    try {
-      fs.mkdirSync(path.dirname(FILE), { recursive: true });
-      fs.writeFileSync(FILE, JSON.stringify(Object.fromEntries(store)));
-    } catch (error) {
-      console.error('[sessions] could not persist sessions', error.message);
-    }
-  }, 200);
+  flushTimer = setTimeout(write, 200);
+};
+/** Writes the conversations at once (before an order goes out, after a message is handled), instead of a moment later. */
+export const flushNow = () => {
+  if (!fileFor(NAME)) return;
+  clearTimeout(flushTimer);
+  write();
 };
 
 load();
@@ -50,7 +46,14 @@ export const blank = (phone, waName) => ({
   orderType: null,
   pickupLocationId: null,
   location: null,
-  awaitingConfirmation: false,
+  // The order summary waiting for the customer's yes: { id, key, terms, createdAt, shownSeq } (see flow.js, reviewOrder).
+  review: null,
+  // Counts the replies sent in this chat: a typed "yes" counts only when the summary was the last thing said.
+  replySeq: 0,
+  // The inbound message being handled now, and the last one handled to the end (ids from inbox.js). After a
+  // restart they tell whether a message that was under way left anything behind in this saved conversation.
+  inFlight: null,
+  handled: null,
   lastOrderId: null,
   lastOrderNumber: null,
   history: [],
@@ -125,7 +128,7 @@ export const resetOrder = (session) => {
   session.orderType = null;
   session.pickupLocationId = null;
   session.location = null;
-  session.awaitingConfirmation = false;
+  session.review = null;
   return save(session);
 };
 

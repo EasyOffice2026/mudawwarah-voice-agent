@@ -1,6 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { menu, settings, mockFetch, bodyOf, sentTexts, sentMessages } from './helpers.js';
+import { menu, settings, mockFetch, bodyOf, sentTexts, sentMessages, confirmId, changeId, checkouts } from './helpers.js';
 import { config } from '../src/config.js';
 import * as sessions from '../src/sessions.js';
 import * as orders from '../src/orders.js';
@@ -8,7 +8,9 @@ import * as mdawra from '../src/mdawra.js';
 import * as wa from '../src/whatsapp.js';
 import { productListGroups, cartFromOrder, catalogProducts, syncCatalog } from '../src/catalog.js';
 import { handleInbound } from '../src/flow.js';
-import { withoutCopies } from '../src/menuCopies.js';
+import { withoutCopies, parseMenuAliases, MENU_ALIASES } from '../src/menuCopies.js';
+import { cartFromPage } from '../src/menuPage.js';
+import { cartFromFlowReply } from '../src/orderFlow.js';
 
 const PHONE = '96550001111';
 const item = (id, extra = {}) => ({ id, nameEn: `Item ${id}`, price: '1', image: { url: `https://cdn.test/${id}.png` }, options: [], ...extra });
@@ -54,37 +56,113 @@ const withPicks = () => [
   { id: 'sandwiches', nameEn: 'Sandwiches', items: [item('s-turki', { nameEn: 'Turki ', price: '0.700' }), item('s-big-turki', { nameEn: 'TURKI', price: '1.2' })] },
   { id: 'drinks', nameEn: 'Drinks', items: [item('d-pepsi', { nameEn: 'Pepsi', price: '0.200' }), item('d-diet', { nameEn: 'Pepsi Diet', price: '0.2' })] },
 ];
+// What says which of them are the same dish (MENU_ALIASES): the copy's id → the dish's id.
+const ALIASES = new Map([['p-pepsi', 'd-pepsi'], ['p-turki', 's-turki']]);
+const ids = (categories) => categories.map((c) => c.items.map((i) => i.id));
 
-test('a dish the website lists twice is shown once on WhatsApp, in its own category', () => {
-  const shown = withoutCopies(withPicks());
+test('items that only share a name and a price are different dishes: nothing is hidden without an alias or a shared till id', () => {
+  const picks = withPicks();
+  assert.equal(withoutCopies(picks, new Map()), picks, 'the menu is left exactly as it is');
+  assert.equal(catalogProducts(withoutCopies(picks, new Map())).length, 7);
+  // Two dishes with one name and one price, each its own product at the till, stay two dishes, also when other
+  // items of the menu do have aliases.
+  const twins = [
+    { id: 'a', nameEn: 'Samoon', items: [item('mix-samoon', { nameEn: 'Super MIX', price: '0.45', foodicsProductId: 'F-1' })] },
+    { id: 'b', nameEn: 'Saj', items: [item('mix-saj', { nameEn: 'Super MIX', price: '0.45', foodicsProductId: 'F-2' })] },
+    ...withPicks(),
+  ];
+  assert.deepEqual(ids(withoutCopies(twins, ALIASES)).slice(0, 2), [['mix-samoon'], ['mix-saj']]);
+});
+
+test('a dish the website lists twice is shown once when an alias says it is the same dish, in its own category', () => {
+  const shown = withoutCopies(withPicks(), ALIASES);
   assert.deepEqual(shown.map((c) => [c.nameEn, c.items.map((i) => i.id)]), [
     ['Picks for you', ['p-box']],
     ['Sandwiches', ['s-turki', 's-big-turki']],
     ['Drinks', ['d-pepsi', 'd-diet']],
   ]);
   assert.deepEqual(shown[2].items[0].alsoIds, ['p-pepsi']);
+  assert.deepEqual(shown[1].items[0].alsoIds, ['p-turki']);
   assert.equal(catalogProducts(shown).length, 5, 'the feed drops the copies, so Meta removes them from the catalogue');
   assert.deepEqual(productListGroups(shown)[0].map((s) => s.productIds.length), [1, 2, 2]);
+});
+
+test('items with the same till product id are one dish without any alias; an empty id matches nothing', () => {
+  const menuWithTill = [
+    { id: 'picks', nameEn: 'Picks', items: [item('p-1', { foodicsProductId: 'F-9' }), item('p-2', { foodicsProductId: '' })] },
+    { id: 'real', nameEn: 'Real', items: [item('r-1', { foodicsProductId: 'F-9' }), item('r-2', { foodicsProductId: '' }), item('r-3', { foodicsProductId: null })] },
+  ];
+  const shown = withoutCopies(menuWithTill, new Map());
+  assert.deepEqual(ids(shown), [['p-2'], ['r-1', 'r-2', 'r-3']]);
+  assert.deepEqual(shown[1].items[0].alsoIds, ['p-1']);
+});
+
+test('MENU_ALIASES is read as "copyId=dishId" pairs; an alias for an item that is not on the menu changes nothing', () => {
+  const realWarn = console.warn;
+  const warned = [];
+  console.warn = (...args) => warned.push(args.join(' '));
+  try {
+    assert.deepEqual([...parseMenuAliases('p-pepsi=d-pepsi | p-turki = s-turki\nbroken, a=a, x=y=z')], [['p-pepsi', 'd-pepsi'], ['p-turki', 's-turki']]);
+  } finally {
+    console.warn = realWarn;
+  }
+  assert.equal(warned.length, 3);
+  const picks = withPicks();
+  assert.equal(withoutCopies(picks, new Map([['p-pepsi', 'not-on-the-menu']])), picks);
+  // The setting is what the menu is read with.
+  config.menuAliases = 'p-pepsi=d-pepsi';
+  try {
+    assert.deepEqual(ids(withoutCopies(withPicks())), [['p-box', 'p-turki'], ['s-turki', 's-big-turki'], ['d-pepsi', 'd-diet']]);
+  } finally {
+    config.menuAliases = '';
+  }
+  assert.equal(withoutCopies(picks), picks);
+
+  // With the setting empty, the pairs kept in the code are the aliases; the setting replaces them, and "none" clears them.
+  const [[copy, dish]] = [...MENU_ALIASES];
+  const live = [{ id: 'picks', nameEn: 'Picks', items: [item(copy)] }, { id: 'real', nameEn: 'Real', items: [item(dish), item('p-pepsi'), item('d-pepsi')] }];
+  assert.deepEqual(ids(withoutCopies(live)), [[], [dish, 'p-pepsi', 'd-pepsi']]);
+  try {
+    config.menuAliases = 'p-pepsi=d-pepsi';
+    assert.deepEqual(ids(withoutCopies(live)), [[copy], [dish, 'd-pepsi']]);
+    config.menuAliases = 'none';
+    assert.equal(withoutCopies(live), live);
+  } finally {
+    config.menuAliases = '';
+  }
 });
 
 test('a copy stays when the dish in its own category is sold out, and a menu without copies is left as it is', () => {
   const menuWithSoldOut = withPicks();
   menuWithSoldOut[2].items[0].isOutOfStock = true;
-  assert.deepEqual(withoutCopies(menuWithSoldOut).map((c) => c.items.map((i) => i.id)), [['p-pepsi', 'p-box'], ['s-turki', 's-big-turki'], ['d-diet']]);
-  assert.equal(withoutCopies(liveLike), liveLike);
+  assert.deepEqual(ids(withoutCopies(menuWithSoldOut, ALIASES)), [['p-pepsi', 'p-box'], ['s-turki', 's-big-turki'], ['d-diet']]);
+  assert.equal(withoutCopies(liveLike, ALIASES), liveLike);
   // The same item sitting in two categories (one ID) is not a copy: product messages already show it once.
   const shared = item('shared');
   const twoPlaces = [{ id: 'a', nameEn: 'A', items: [shared] }, { id: 'b', nameEn: 'B', items: [shared] }];
-  assert.equal(withoutCopies(twoPlaces), twoPlaces);
+  assert.equal(withoutCopies(twoPlaces, ALIASES), twoPlaces);
 });
 
-test('a cart that still holds a hidden copy orders the dish that is shown', () => {
-  const { lines, unavailable } = cartFromOrder([{ retailerId: 'p-pepsi', quantity: 2 }, { retailerId: 'd-pepsi', quantity: 1 }, { retailerId: 'p-box', quantity: 1 }], withoutCopies(withPicks()));
+test('a hidden copy is the dish that is shown in every kind of cart: WhatsApp\'s cart, the menu page, the order form', () => {
+  const shown = withoutCopies(withPicks(), ALIASES);
+  const { lines, unavailable } = cartFromOrder([{ retailerId: 'p-pepsi', quantity: 2 }, { retailerId: 'd-pepsi', quantity: 1 }, { retailerId: 'p-box', quantity: 1 }], shown);
   assert.deepEqual(lines, [
     { menuItemId: 'd-pepsi', quantity: 3, optionIds: [] },
     { menuItemId: 'p-box', quantity: 1, optionIds: [] },
   ]);
   assert.deepEqual(unavailable, []);
+  // A menu page opened before the copy was hidden.
+  assert.deepEqual(cartFromPage([{ id: 'p-pepsi', qty: 2 }, { id: 'd-pepsi', qty: 1 }, { id: 'p-turki', qty: 1 }], shown), {
+    lines: [{ menuItemId: 'd-pepsi', quantity: 3, optionIds: [] }, { menuItemId: 's-turki', quantity: 1, optionIds: [] }],
+    incomplete: [],
+  });
+  // An order form made before the copy was hidden.
+  assert.deepEqual(cartFromFlowReply({ q_p_pepsi: '2', q_d_pepsi: '1', q_p_box: '1' }, shown), {
+    lines: [{ menuItemId: 'd-pepsi', quantity: 3, optionIds: [] }, { menuItemId: 'p-box', quantity: 1, optionIds: [] }],
+    unavailable: [],
+  });
+  // Without the alias the copy's id is its own item, as the website has it.
+  assert.deepEqual(cartFromOrder([{ retailerId: 'p-pepsi', quantity: 2 }, { retailerId: 'd-pepsi', quantity: 1 }], withPicks()).lines.map((l) => [l.menuItemId, l.quantity]), [['p-pepsi', 2], ['d-pepsi', 1]]);
 });
 
 test('catalogue products carry photo, KWD price, availability and the menu item ID', () => {
@@ -141,6 +219,7 @@ function describe_withCatalogue() {
   beforeEach(() => {
     config.whatsapp.catalogId = 'cat-99';
     sessions.clearAll();
+    checkouts.clearAll();
     orders.clearAll();
     mdawra.clearCache();
     prompts = [];
@@ -149,6 +228,8 @@ function describe_withCatalogue() {
     calls = mockFetch({
       'GET /categories': () => ({ json: menu }),
       'GET /settings': () => ({ json: settings }),
+      'GET /pickup-locations': () => ({ json: [] }),
+      'GET /zones': () => ({ json: [] }),
       'POST /orders': (_url, init) => {
         createdOrders.push(JSON.parse(init.body));
         return { json: { id: 'order-1', orderNumber: 'MD-1001', status: 'PENDING', total: '5.000', orderType: 'DELIVERY', customerName: 'Sara', customerPhone: PHONE, items: [{ nameEn: 'Chicken Shawarma', quantity: 2 }, { nameEn: 'Cola', quantity: 4 }] } };
@@ -234,7 +315,7 @@ function describe_withCatalogue() {
 
     await handleInbound({ phone: PHONE, text: 'Garlic. Sara, Salmiya block 4 street 5 building 12, cash' });
     assert.match(sentMessages(calls).at(-1).text, /Please check your order:\n1\. 4 × Cola — 2\.000 KWD\n2\. 2 × Chicken Shawarma \(Garlic\) — 3\.000 KWD/);
-    await handleInbound({ phone: PHONE, replyId: 'order:confirm', text: 'Confirm order' });
+    await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
     assert.deepEqual(createdOrders[0].items, [
       { menuItemId: 'item-cola', quantity: 4, optionIds: [] },
       { menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] },

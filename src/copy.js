@@ -82,6 +82,9 @@ const dictionary = {
     promoRemoved: 'The promo code is removed.',
     promoEnded: (code) => `The code ${code} is no longer valid, so I took it off. Here is your order again:`,
     technicalProblem: 'Sorry, something went wrong on our side. Please send that again in a moment.',
+    interrupted: 'Sorry, I was restarted while reading your last message and may have missed it. Please send it again.',
+    cannotCheckNow: 'I cannot reach the restaurant\'s system right now to check delivery and prices, so I have not placed your order. Your cart is saved: please send "my order" again in a few minutes.',
+    teamUnreachable: (contact = null) => `I could not reach our team on WhatsApp just now. ${contact ? `Please call us on ${contact}.` : 'Please contact the restaurant directly.'}`,
     confirmButton: 'Confirm order',
     changeButton: 'Change something',
     confirmPrompt: 'Confirm this order?',
@@ -166,15 +169,29 @@ const dictionary = {
         : `Your complaint is logged as ${ref}.${contact ? ` For a quick answer, please call us on ${contact}.` : ''}`,
     kitchenComplaint: (ref, phone, order, text) => `Complaint ${ref} from ${phone}${order ? ` (order ${order})` : ''}: "${text}"`,
     paymentReceived: (number) => `Payment received for order ${number} — thank you! The kitchen is starting on it now.`,
-    paymentFailed: (number) => `The payment for order ${number} did not go through. You can try the link again, or reply "cash" to pay on delivery.`,
-    paymentLinkUnavailable: 'The payment link is not available right now, so the order was placed as cash on delivery.',
-    paymentPageDown: 'The payment page could not be opened just now, so the order was not placed and nothing was charged. Please send "confirm" again in a moment.',
+    paymentFailed: (number) => `The payment for order ${number} did not go through and nothing was charged. You can try the link again, or send "link" for a new one.`,
+    // An online order is never turned into cash or card on delivery when its link fails: it waits, unpaid.
+    payLinkLater: (number) => `Order ${number} is reserved, but the payment link could not be made just now. It is not confirmed yet and nothing was charged. Send "link" in a moment and I will try again.`,
+    payLinkMissing: (number, contact = null) =>
+      `Order ${number} was received, but its payment page could not be prepared, so it is not confirmed and nothing was charged.${contact ? ` Please call us on ${contact} to complete it.` : ' Please contact the restaurant to complete it.'}`,
+    paymentPageDown: 'The payment page could not be opened just now, so the order was not placed and nothing was charged. Here is your order again, to confirm in a moment:',
+    reviewChanged: 'Something in your order changed since the summary (a price, a fee or what is available), so it was not placed. Here is the order as it stands now:',
+    reviewOutdated: 'That button belongs to an earlier summary. Here is your order as it stands now:',
+    totalChanged: (shown, real) => `Please note: the restaurant's system priced this order at ${money(real)}, not ${money(shown)} as in the summary. If that is not right for you, call us before paying.`,
+    orderPendingCheck: (contact = null) =>
+      `I am still checking whether your earlier order went through, so I cannot take another one yet. I will message you here as soon as I know.${contact ? ` You can also call us on ${contact}.` : ''}`,
+    orderDidNotGoThrough: 'Your earlier order did not go through and nothing was charged. Your items are still in your cart: send "my order" to see it again.',
+    orderStillUnknown: 'I could not confirm your earlier order. If the restaurant has not contacted you about it, it did not go through. Your items are still in your cart: send "my order" to see it again.',
+    kitchenUncertain: (name, phone, total) =>
+      `CHECK NEEDED: the website did not answer when ${name || 'a customer'} (${phone}) placed a WhatsApp order of ${money(total)}. It may or may not be in the dashboard. The customer has no confirmation yet and cannot order again until this is settled.`,
+    kitchenPaymentProblem: (n, phone) => `Order ${n} (${phone}): online payment was chosen but no payment page could be made. It is NOT paid. Please contact the customer.`,
+    kitchenTotalMismatch: (n, shown, real) => `Order ${n}: the website's total is ${money(real)}, the customer was shown ${money(shown)}. Please check before preparing.`,
     unpaidCancelled: (number) => `Order ${number} was not paid, so it was cancelled and nothing was charged. Send me your order again whenever you are ready.`,
     noPaymentNow: 'We cannot take payment on WhatsApp right now, so I cannot place the order here. Please order on our website, or try again a little later.',
     orderFailed: 'Something went wrong placing your order. Nothing was charged — please try again in a moment.',
     // The website did not answer in time: the order may or may not have gone through, so the customer is not told to try again.
     orderUnsure: (contact) =>
-      `The restaurant's system took too long to answer, so I cannot confirm that your order went through. Please do not send it again yet: ${contact ? `call us on ${contact} to check` : 'check with the restaurant first'}. If it did not arrive, reply "confirm" and I will place it.`,
+      `The restaurant's system did not answer in time, so I cannot tell yet whether your order went through. Please do not send it again: I am checking, and I will message you here as soon as I know.${contact ? ` You can also call us on ${contact}.` : ''}`,
     statusUnavailable: 'I cannot reach the order system right now. Please ask again in a moment.',
     status: {
       CONFIRMED: (n) => `Order ${n} is confirmed by the kitchen.`,
@@ -211,8 +228,15 @@ const dictionary = {
     askComments: 'Thank you! Any comments on the food, the delivery or our service? Reply "no" to skip.',
     feedbackThanks: 'Thank you for your feedback — it goes straight to the team. See you next time!',
     lastOrderStatus: (n, status) => `Your last order ${n} is currently: ${dictionary.en.statusLabel[status] || String(status).toLowerCase()}.`,
-    noOrders: 'You have no orders with us yet.',
+    // After a restart on a host without a disk the bot no longer knows the order, so it never says "you have none".
+    noOrders: (contact = null) => `I cannot find a recent order from this number.${contact ? ` If you ordered earlier, please call us on ${contact} to check on it.` : ' If you ordered earlier, please check with the restaurant.'}`,
     cartCleared: 'Your cart is empty now. What would you like?',
+    cartIntro: 'Here is your cart:',
+    cartEmpty: 'Your cart is empty. What would you like to order?',
+    notAdded: (items, many = false) => `I did not add ${items} to your cart, because I am not sure you asked for ${many ? 'them' : 'it'}. Reply "yes" if you want ${many ? 'them' : 'it'}.`,
+    deliveryAreas: (groups) =>
+      ['We deliver to these areas:', ...groups.map(([branch, areas]) => `${branch ? `*From our ${branch} branch*\n` : ''}${areas.join(', ')}`), 'Send me your area and I will tell you the delivery fee.'].join('\n\n'),
+    phoneCallOnly: 'a normal phone call, not WhatsApp',
     humanHandoff: (contact = null, alerted = true) =>
       alerted
         ? `I have passed this to the restaurant team; someone will get back to you here shortly.${contact ? ` For anything urgent, call ${contact}.` : ''}`
@@ -248,6 +272,9 @@ const dictionary = {
     promoRemoved: 'تم حذف كود الخصم.',
     promoEnded: (code) => `الكود ${code} ما عاد صالح، فشلته من الطلب. هذا طلبك مرة ثانية:`,
     technicalProblem: 'نعتذر، صار خلل عندنا. أرسل رسالتك مرة ثانية بعد شوي لو سمحت.',
+    interrupted: 'المعذرة، صار عندي إعادة تشغيل وأنا أقرأ رسالتك الأخيرة ويمكن ما وصلتني. أرسلها مرة ثانية لو سمحت.',
+    cannotCheckNow: 'ما أقدر أوصل لنظام المطعم الحين عشان أتأكد من التوصيل والأسعار، فما أرسلت طلبك. سلتك محفوظة: اكتب "طلبي" بعد دقايق لو سمحت.',
+    teamUnreachable: (contact = null) => `ما قدرت أوصل لفريقنا على الواتساب الحين. ${contact ? `اتصل علينا على ${contact} لو سمحت.` : 'تواصل مع المطعم مباشرة لو سمحت.'}`,
     confirmButton: 'تأكيد الطلب',
     changeButton: 'أبي أغيّر شي',
     confirmPrompt: 'تأكد الطلب؟',
@@ -328,14 +355,23 @@ const dictionary = {
         ? `تم تسجيل شكواك برقم ${ref}. فريقنا بيراجعها ويتواصل معك قريب.`
         : `تم تسجيل شكواك برقم ${ref}.${contact ? ` وعشان نخدمك أسرع اتصل علينا على ${contact}.` : ''}`,
     paymentReceived: (number) => `تم استلام الدفع للطلب ${number} — شكراً لك! المطبخ بدأ التجهيز.`,
-    paymentFailed: (number) => `ما تم الدفع للطلب ${number}. تقدر تجرب الرابط مرة ثانية، أو رد "كاش" للدفع عند الاستلام.`,
-    paymentLinkUnavailable: 'رابط الدفع غير متاح حالياً، فتم تسجيل الطلب دفع عند الاستلام.',
-    paymentPageDown: 'ما قدرنا نفتح صفحة الدفع الحين، فما تم تسجيل الطلب وما انخصم شي. أرسل "تأكيد" مرة ثانية بعد شوي.',
+    paymentFailed: (number) => `ما تم الدفع للطلب ${number} وما انخصم شي. تقدر تجرب الرابط مرة ثانية، أو اكتب "رابط" وأرسل لك رابط جديد.`,
+    payLinkLater: (number) => `الطلب ${number} محجوز، بس ما قدرنا نجهز رابط الدفع الحين. الطلب مو مؤكد للحين وما انخصم شي. اكتب "رابط" بعد شوي وأحاول مرة ثانية.`,
+    payLinkMissing: (number, contact = null) =>
+      `وصلنا الطلب ${number}، بس ما قدرنا نجهز صفحة الدفع، فالطلب مو مؤكد وما انخصم شي.${contact ? ` اتصل علينا على ${contact} عشان نكمله.` : ' تواصل مع المطعم عشان نكمله لو سمحت.'}`,
+    paymentPageDown: 'ما قدرنا نفتح صفحة الدفع الحين، فما تم تسجيل الطلب وما انخصم شي. هذا طلبك مرة ثانية، أكده بعد شوي:',
+    reviewChanged: 'صار تغيير على طلبك من بعد الملخص (سعر أو رسوم أو صنف ما عاد متوفر)، فما تم تسجيله. هذا طلبك مثل ما هو الحين:',
+    reviewOutdated: 'هالزر حق ملخص قديم. هذا طلبك مثل ما هو الحين:',
+    totalChanged: (shown, real) => `ملاحظة: نظام المطعم حسب الطلب ${money(real)}، مو ${money(shown)} مثل ما طلع في الملخص. إذا المبلغ مو مناسب لك، اتصل علينا قبل الدفع.`,
+    orderPendingCheck: (contact = null) =>
+      `للحين أتأكد إذا طلبك الأول وصل، فما أقدر أسجل طلب ثاني الحين. برد عليك هنا أول ما أعرف.${contact ? ` وتقدر تتصل علينا على ${contact}.` : ''}`,
+    orderDidNotGoThrough: 'طلبك الأول ما وصل وما انخصم شي. الأصناف باقية في سلتك: اكتب "طلبي" عشان تشوفه مرة ثانية.',
+    orderStillUnknown: 'ما قدرت أتأكد من طلبك الأول. إذا المطعم ما تواصل معك عنه، معناه ما وصل. الأصناف باقية في سلتك: اكتب "طلبي" عشان تشوفه مرة ثانية.',
     unpaidCancelled: (number) => `ما تم الدفع للطلب ${number}، فتم إلغاؤه وما انخصم شي. أرسل لي طلبك مرة ثانية متى ما تبي.`,
     noPaymentNow: 'ما نقدر نستلم الدفع عن طريق واتساب حالياً، فما أقدر أسجل الطلب هنا. تقدر تطلب من موقعنا، أو جرّب بعد شوي.',
     orderFailed: 'صار خطأ أثناء تسجيل الطلب. ما تم خصم شي — جرّب مرة ثانية بعد قليل.',
     orderUnsure: (contact) =>
-      `نظام المطعم تأخر بالرد، فما أقدر أأكد إن طلبك وصل. لا ترسله مرة ثانية الحين لو سمحت: ${contact ? `اتصل علينا على ${contact} وتأكد` : 'تأكد من المطعم أول'}. وإذا ما وصل، رد "تأكيد" وأسجله لك.`,
+      `نظام المطعم تأخر بالرد، فما أقدر أعرف للحين إذا طلبك وصل. لا ترسله مرة ثانية لو سمحت: قاعد أتأكد وبرد عليك هنا أول ما أعرف.${contact ? ` وتقدر تتصل علينا على ${contact}.` : ''}`,
     statusUnavailable: 'ما أقدر أوصل لنظام الطلبات الحين. اسألني مرة ثانية بعد شوي لو سمحت.',
     status: {
       CONFIRMED: (n) => `المطبخ أكد الطلب ${n}.`,
@@ -372,8 +408,14 @@ const dictionary = {
     askComments: 'شكراً! أي ملاحظات على الأكل أو التوصيل أو الخدمة؟ رد "لا" للتخطي.',
     feedbackThanks: 'شكراً على ملاحظاتك — توصل للفريق مباشرة. نشوفك المرة الجاية!',
     lastOrderStatus: (n, status) => `آخر طلب لك ${n} حالته الآن: ${dictionary.ar.statusLabel[status] || status}.`,
-    noOrders: 'ما عندك طلبات سابقة عندنا.',
+    noOrders: (contact = null) => `ما لقيت طلب قريب من هالرقم.${contact ? ` إذا طلبت قبل، اتصل علينا على ${contact} وتأكد من طلبك.` : ' إذا طلبت قبل، تأكد من المطعم لو سمحت.'}`,
     cartCleared: 'السلة فاضية الحين. شنو تبي تطلب؟',
+    cartIntro: 'هذي سلتك:',
+    cartEmpty: 'سلتك فاضية. شنو تحب تطلب؟',
+    notAdded: (items, many = false) => `ما ضفت ${items} للسلة، لأني مو متأكد إنك ${many ? 'طلبتهم' : 'طلبته'}. رد "إي" إذا ${many ? 'تبيهم' : 'تبيه'}.`,
+    deliveryAreas: (groups) =>
+      ['نوصل لهالمناطق:', ...groups.map(([branch, areas]) => `${branch ? `*من فرع ${branch}*\n` : ''}${areas.join('، ')}`), 'اكتب لي منطقتك وأقول لك رسوم التوصيل.'].join('\n\n'),
+    phoneCallOnly: 'اتصال عادي، مو واتساب',
     humanHandoff: (contact = null, alerted = true) =>
       alerted
         ? `حوّلت الموضوع لفريق المطعم وبيردون عليك هنا قريباً.${contact ? ` وإذا الموضوع مستعجل اتصل على ${contact}.` : ''}`

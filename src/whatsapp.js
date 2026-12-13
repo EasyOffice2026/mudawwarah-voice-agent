@@ -163,6 +163,22 @@ export const chatLink = async () => {
   return chatLinkCache;
 };
 
+/**
+ * The number this bot answers on, as Meta names it in every webhook. Known so a customer is never told to
+ * "call us on" it without a word that a normal phone call is meant: tapped in WhatsApp, the number opens a
+ * WhatsApp call to the bot itself.
+ */
+let ownDigits = '';
+const digitsOf = (value) => String(value ?? '').replace(/\D/g, '');
+export const noteOwnNumber = (displayNumber) => {
+  if (digitsOf(displayNumber)) ownDigits = digitsOf(displayNumber);
+};
+/** With or without the country code: "22008080" is "+965 22008080". */
+export const isOwnNumber = (phone) => {
+  const digits = digitsOf(phone);
+  return digits.length >= 7 && ownDigits.length >= 7 && (ownDigits.endsWith(digits) || digits.endsWith(ownDigits));
+};
+
 /** A map pin: WhatsApp shows the name and address and opens it in the phone's maps app. */
 export const sendLocation = (to, { lat, lng, name, address }) =>
   send({ to, type: 'location', location: { latitude: lat, longitude: lng, name: truncate(name || '', 1000), address: truncate(address || '', 1000) } });
@@ -204,8 +220,12 @@ export const downloadMedia = async (mediaId) => {
   return { buffer: Buffer.from(await file.arrayBuffer()), mimeType: info.mime_type || 'audio/ogg' };
 };
 
+/**
+ * Whether a webhook body was signed by Meta with the app secret. Without a secret nothing can be checked, so
+ * nothing passes: the webhook answers 503 until WHATSAPP_APP_SECRET is set (see app.js).
+ */
 export const verifySignature = (rawBody, signatureHeader) => {
-  if (!config.whatsapp.appSecret) return true;
+  if (!config.whatsapp.appSecret) return false;
   if (!signatureHeader || !rawBody) return false;
   const expected = `sha256=${crypto.createHmac('sha256', config.whatsapp.appSecret).update(rawBody).digest('hex')}`;
   const a = Buffer.from(expected);

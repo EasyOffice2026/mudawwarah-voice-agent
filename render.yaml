@@ -7,6 +7,8 @@ services:
     # deploy. It also sleeps after 15 idle minutes: an outside monitor calling
     # /ping every 10 minutes keeps it awake (README, "Deploy"). With a paid plan,
     # set plan: starter and add the disk and DATA_DIR back.
+    # The health check stays on /ping (is the process up). /ready (webhook, storage,
+    # workers) is for people and alerts: a restart would fix nothing it reports.
     plan: free
     buildCommand: npm ci
     startCommand: npm start
@@ -26,6 +28,7 @@ services:
         sync: false
       - key: WHATSAPP_VERIFY_TOKEN
         sync: false
+      # Required: without it the webhook refuses every request (503) and no message is answered.
       - key: WHATSAPP_APP_SECRET
         sync: false
       - key: OPENAI_API_KEY

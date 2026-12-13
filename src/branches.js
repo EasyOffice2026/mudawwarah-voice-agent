@@ -4,15 +4,25 @@
  * [{ day: 0-6 (Sunday = 0), open: "09:00", close: "23:00", closed: false }].
  */
 import * as mdawra from './mdawra.js';
+import { wordsOf, editDistance, sameWord } from './words.js';
 
 const KUWAIT_OFFSET_MINUTES = 180;
 
-/** Branches are optional: without them (or if the API fails) pickup works without choosing one. */
+// Whether the last read of each list got an answer from the website. An empty list is an answer ("no branches",
+// "no delivery areas set up"), and so is a 404 from a website that has no such list. No answer is neither: the
+// menus still work from it, but no order is accepted on a guess (flow.js, orderBlocker).
+const answered = { branches: true, zones: true };
+/** Which of the two lists an order depends on could not be read just now. */
+export const fulfilmentDataDown = () => ({ branches: !answered.branches, zones: !answered.zones });
+
+/** Branches are optional: a website without them lets pickup work without choosing one. */
 export const getBranches = async () => {
   try {
     const branches = await mdawra.getPickupLocations();
+    answered.branches = true;
     return (Array.isArray(branches) ? branches : []).filter((b) => b.isActive !== false);
   } catch (error) {
+    answered.branches = error.status === 404;
     console.error('[branches] could not load pickup branches', error.message);
     return [];
   }
@@ -86,8 +96,10 @@ export const nextOpening = (branch, now = new Date()) => {
 export const getZones = async () => {
   try {
     const zones = await mdawra.getZones();
+    answered.zones = true;
     return Array.isArray(zones) ? zones.filter((z) => z.isActive !== false) : [];
   } catch (error) {
+    answered.zones = error.status === 404;
     if (error.status !== 404) console.error('[zones] could not load delivery zones', error.message);
     return [];
   }
@@ -104,10 +116,53 @@ const normaliseArea = (text) =>
     .replace(/^(ال|al[\s-]+|el[\s-]+)/, '')
     .replace(/[^a-z0-9؀-ۿ]+/g, '');
 
+// An area name as its words, without "Al" / "ال" ("Sabah Al-Ahmad" and "صباح الأحمد" are two words each).
+const areaWords = (text) =>
+  wordsOf(text)
+    .filter((word) => !/^(al|el)$/.test(word))
+    .map((word) => word.replace(/^(?:وال|بال|لل|ال)(?=.{3})/, ''));
+
+/**
+ * The delivery areas named in a sentence ("do you deliver to salmia?", "أنا في الفحيحيل"), longest name first.
+ * Whole words only, so "do have" is not Doha; a slip of one letter is allowed in words of six letters or more
+ * ("Salmia", "Fahahel", "Ahmed" inside "Sabah Al Ahmed" counts through the exact "Sabah" beside it).
+ */
+export const zonesNamedIn = (text, zones) => {
+  const said = areaWords(text);
+  if (!said.length) return [];
+  const found = [];
+  for (const zone of zones || []) {
+    for (const name of [zone.nameEn, zone.nameAr].filter(Boolean)) {
+      const wanted = areaWords(name);
+      if (!wanted.length || wanted.join('').length < 3) continue;
+      // A one-word name may be misspelled only when it is long; in a longer name one word must be exact.
+      for (let start = 0; start + wanted.length <= said.length; start += 1) {
+        const pairs = wanted.map((word, index) => [word, said[start + index]]);
+        const exact = pairs.filter(([a, b]) => a === b).length;
+        const close = pairs.every(([a, b]) => sameWord(a, b, wanted.length > 1 ? 5 : 6));
+        if (close && (exact > 0 || wanted.length === 1)) found.push({ zone, start, length: wanted.length, slips: wanted.length - exact });
+      }
+    }
+  }
+  // The longest name wins a place in the sentence ("Sabah Al-Salem" over "Salem"), an exact one over a near one.
+  found.sort((a, b) => b.length - a.length || a.slips - b.slips);
+  const taken = new Set();
+  const zonesFound = [];
+  for (const hit of found) {
+    const places = Array.from({ length: hit.length }, (_, index) => hit.start + index);
+    if (places.some((place) => taken.has(place))) continue;
+    places.forEach((place) => taken.add(place));
+    if (!zonesFound.includes(hit.zone)) zonesFound.push(hit.zone);
+  }
+  return zonesFound;
+};
+
 /**
  * The zone an area name belongs to, or null. An exact name wins; otherwise the
  * longest zone name inside the text, so "Sabah Al Ahmad block A" or
- * "مدينة صباح الأحمد" still match (very short names only match exactly).
+ * "مدينة صباح الأحمد" still match (very short names only match exactly). Last, a spelling
+ * that is one letter off a single area ("Sabah Al Ahmed", "Salmia", "Hawalli"): Kuwait's areas have several
+ * English spellings, and a customer was told "we do not deliver there" over one letter.
  */
 export const matchZone = (area, zones) => {
   const wanted = normaliseArea(area);
@@ -125,7 +180,25 @@ export const matchZone = (area, zones) => {
       }
     }
   }
-  return best;
+  if (best) return best;
+  // One letter off (two in a long name), and only when a single area is that close: "Nasem" could be Naseem or
+  // Naeem, so it matches neither and the customer is asked again.
+  let nearest = [];
+  let nearestDistance = Infinity;
+  for (const zone of zones) {
+    const distance = Math.min(...names(zone).map((name) => (Math.min(name.length, wanted.length) >= 5 ? editDistance(name, wanted, 2) : 3)));
+    const allowed = wanted.length >= 8 ? 2 : 1;
+    if (distance > allowed) continue;
+    if (distance < nearestDistance) {
+      nearest = [zone];
+      nearestDistance = distance;
+    } else if (distance === nearestDistance) nearest.push(zone);
+  }
+  if (nearest.length === 1) return nearest[0];
+  if (nearest.length > 1) return null;
+  // "Sabah Al Ahmed block 2": a near spelling with more words around it.
+  const named = zonesNamedIn(area, zones);
+  return named.length === 1 ? named[0] : null;
 };
 
 export const zoneName = (zone, lang) => (lang === 'ar' && zone.nameAr ? zone.nameAr : zone.nameEn);

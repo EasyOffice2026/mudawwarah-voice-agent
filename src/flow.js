@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { config, isOpenAiConfigured } from './config.js';
 import * as sessions from './sessions.js';
 import * as mdawra from './mdawra.js';
@@ -5,9 +6,13 @@ import * as openai from './openai.js';
 import * as wa from './whatsapp.js';
 import * as orders from './orders.js';
 import * as payment from './payment.js';
+import * as checkouts from './checkouts.js';
+import * as inbox from './inbox.js';
+import { isYes } from './consent.js';
+import { mergeLines } from './menuCopies.js';
 import { t } from './copy.js';
 import { isCatalogEnabled, productListGroups, cartFromOrder } from './catalog.js';
-import { getBranches, getZones, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName } from './branches.js';
+import { getBranches, getZones, fulfilmentDataDown, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName, zonesNamedIn } from './branches.js';
 import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js';
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
 import { branchPin, branchMapUrl } from './branchLocations.js';
@@ -27,6 +32,7 @@ import {
   missingFieldsNote,
   kuwaitMobile,
   optionGroups,
+  unaskedAdds,
 } from './agent.js';
 
 const RESTAURANT_NAME = 'Modawrah';
@@ -87,12 +93,21 @@ const hasRequiredOptions = (line, entry) =>
  * Takes out of the cart what can no longer be ordered: an item that left the menu or sold out since it was added,
  * and an option the item no longer has. True when anything went, so the customer is told and shown the order again
  * (the website would refuse the order, and the summary would have left the item out without a word).
+ *
+ * A line that holds a hidden copy of a dish (menuCopies.js) is not unavailable: it becomes the dish that is shown,
+ * and joins a line of that dish already in the cart. That says nothing to the customer, since nothing changed for them.
  */
+const entryFor = (catalogue, itemId) => catalogue.items.find((c) => c.item.id === itemId) || catalogue.items.find((c) => (c.item.alsoIds || []).includes(itemId)) || null;
 const dropUnavailable = (session, catalogue) => {
   let changed = false;
+  let renamed = false;
   const kept = [];
   for (const line of session.cart || []) {
-    const entry = catalogue.items.find((c) => c.item.id === line.menuItemId);
+    const entry = entryFor(catalogue, line.menuItemId);
+    if (entry && entry.item.id !== line.menuItemId) {
+      line.menuItemId = entry.item.id;
+      renamed = true;
+    }
     const optionIds = entry ? (line.optionIds || []).filter((id) => entry.options.some((o) => o.id === id)) : [];
     if (!entry || !hasRequiredOptions({ optionIds }, entry)) {
       changed = true;
@@ -104,9 +119,9 @@ const dropUnavailable = (session, catalogue) => {
     }
     kept.push(line);
   }
-  if (changed) {
-    session.cart = kept;
-    session.awaitingConfirmation = false;
+  if (changed || renamed) {
+    session.cart = renamed ? mergeLines(kept) : kept;
+    session.review = null;
   }
   return changed;
 };
@@ -116,12 +131,17 @@ const getPromotions = async () => {
   if (!config.promoCodes) return [];
   try {
     const promotions = await mdawra.getPromotions();
+    promotionsDown = false;
     return Array.isArray(promotions) ? promotions : [];
   } catch (error) {
+    // A website without promo codes (404) has none; one that did not answer may have some.
+    promotionsDown = error.status !== 404;
     if (error.status !== 404) console.error('[promo] could not load the promo codes', error.message);
     return [];
   }
 };
+// Whether the last read of the promo codes went unanswered: an order carrying a code is not accepted on a guess.
+let promotionsDown = false;
 
 /** Everything an order decision needs from the website, loaded together (each piece is cached). */
 const loadStore = async () => {
@@ -139,11 +159,21 @@ const priceOrder = (session, settings, catalogue, zone, orderType, promotions = 
   return { promotion, pricing: quote({ subtotal, orderType, zone, block: session.customer?.block, settings, promotion }) };
 };
 
+/**
+ * The restaurant's phone as the customer is given it. When it is the very number this chat is on (a landline that
+ * also carries the WhatsApp account), tapping it in WhatsApp would call the bot, so it says a normal call is meant.
+ */
+const contactText = (phone, lang) => {
+  const number = String(phone || '').trim();
+  if (!number) return null;
+  return wa.isOwnNumber(number) ? `${number} (${t(lang).phoneCallOnly})` : number;
+};
+
 /** The restaurant's own phone number (from its website settings) and whether a team number gets alerts here. */
-const teamContact = async () => {
+const teamContact = async (lang) => {
   let contact = null;
   try {
-    contact = String((await mdawra.getSettings()).contactPhone || '').trim() || null;
+    contact = contactText((await mdawra.getSettings()).contactPhone, lang);
   } catch {
     contact = null;
   }
@@ -160,10 +190,17 @@ const deliveryZone = (session, zones) =>
 /** Why the order cannot be placed yet, as a message for the customer, or null when it can. */
 const orderBlocker = (session, settings, catalogue, branches = [], zones = []) => {
   const copy = t(session.lang);
+  // One order at a time: while the outcome of an earlier one is unknown, no other is put together for sending.
+  if (checkouts.openFor(session.phone)) return copy.orderPendingCheck(contactText(settings.contactPhone, session.lang));
   if (settings.isOpen === 'false') return copy.closed(settings.workingHours);
   if (!paymentChoices(settings).length) return copy.noPaymentNow;
   settlePaymentMethod(session, settings);
   settleOrderType(session, settings);
+  // What the order is checked and priced against must have been read from the website: its branches for a pickup,
+  // its delivery areas for a delivery, its codes when the order carries one. A list it answered with counts, even
+  // an empty one. When it did not answer, nothing is assumed (no flat fee, no pickup without a branch).
+  const down = fulfilmentDataDown();
+  if ((session.orderType === 'PICKUP' && down.branches) || (session.orderType === 'DELIVERY' && down.zones) || (session.promoCode && promotionsDown)) return copy.cannotCheckNow;
   // An area outside every zone gets a clear "not yet" (and the list), rather than "I still need an area".
   if (session.orderType === 'DELIVERY' && zones.length && session.customer?.area && !deliveryZone(session, zones)) {
     return copy.areaNotCovered(session.customer.area, zones.map((z) => zoneName(z, session.lang)));
@@ -177,30 +214,82 @@ const orderBlocker = (session, settings, catalogue, branches = [], zones = []) =
   if (zone && zone.branch?.openNow === false) return copy.zoneBranchClosed(zoneName(zone, session.lang), zone.branch?.nextOpen?.time || null);
   const minimum = Number(zone?.minimumOrder ?? settings.minimumOrder ?? 0);
   const { subtotal } = priceCart(session.cart, catalogue);
+  // A price, a fee or a minimum that is not a number cannot be shown or agreed to.
+  if (![minimum, subtotal, Number(zone?.deliveryFee ?? settings.deliveryFee ?? 0)].every(Number.isFinite)) return copy.cannotCheckNow;
   if (subtotal < minimum) return copy.minimumOrder(minimum);
   return null;
 };
 
+/** A payment address a customer can really open. */
+const usableUrl = (url) => (typeof url === 'string' && /^https?:\/\/\S+$/i.test(url.trim()) ? url.trim() : null);
+
+/**
+ * The exact terms of the order as they stand now: what the summary shows and the customer says yes to. Anything
+ * that changes what is delivered, where it goes or what is paid changes `key`, and a yes given to other terms no
+ * longer counts.
+ */
+const orderTerms = (session, settings, catalogue, branches, zones, promotions) => {
+  const { orderType } = missingForOrder(session, settings, branches, zones);
+  const branch = chosenBranch(session, branches);
+  const zone = deliveryZone(session, zones);
+  const { promotion, pricing } = priceOrder(session, settings, catalogue, zone, orderType, promotions);
+  const c = session.customer || {};
+  const delivery = orderType === 'DELIVERY';
+  const terms = {
+    items: priceCart(session.cart, catalogue).lines.map((l) => {
+      const optionIds = [...(l.line.optionIds || [])].sort();
+      return { id: l.line.menuItemId, name: l.entry.item.nameEn, quantity: l.line.quantity, optionIds, options: optionIds.map((id) => l.options.find((o) => o.id === id)?.nameEn).filter(Boolean), unit: l.unit, total: l.total };
+    }),
+    subtotal: pricing.subtotal,
+    promoCode: promotion && pricing.promoApplied ? promotion.code : null,
+    discount: pricing.discount,
+    deliveryFee: pricing.deliveryFee,
+    serviceCharge: pricing.serviceCharge,
+    tax: pricing.tax,
+    total: pricing.total,
+    orderType,
+    branchId: branch?.id || null,
+    zoneId: zone?.id || null,
+    address: delivery ? { area: zone ? zone.nameEn : c.area || null, block: c.block || null, street: c.street || null, building: c.building || null } : null,
+    pin: delivery && session.location ? { lat: session.location.lat, lng: session.location.lng } : null,
+    name: c.name || null,
+    notes: c.notes || null,
+    paymentMethod: session.paymentMethod || null,
+  };
+  return { terms, key: JSON.stringify(terms), orderType, branch, zone, promotion, pricing };
+};
+
+/** A summary can be confirmed for a while after it was shown; after that it is shown again with current prices. */
+const reviewIsValid = (review) => Boolean(review && Date.now() - review.createdAt <= config.checkout.reviewTtlMinutes * 60 * 1000);
+/** The summary the customer was really sent and can still say yes to, or null. */
+const shownReview = (session) => (reviewIsValid(session.review) && session.review.shownSeq != null ? session.review : null);
+
 /**
  * Shows the customer exactly what will reach the kitchen — built from the real
  * cart, not the model's memory — and waits for them to confirm it.
+ *
+ * The summary is a review with its own id and a snapshot of the order's terms (`session.review`). Its Confirm and
+ * Change buttons carry that id, so a button under an older summary can neither place nor undo a newer one. The
+ * same order shown again keeps its review; any change to the terms makes a new one.
  */
 export const reviewOrder = (session, settings, catalogue, branches = [], zones = [], promotions = []) => {
   const copy = t(session.lang);
   const dropped = dropUnavailable(session, catalogue) ? `${copy.someUnavailable}\n\n` : '';
   const blocker = orderBlocker(session, settings, catalogue, branches, zones);
-  if (blocker) return `${dropped}${blocker}`;
-  const { orderType } = missingForOrder(session, settings, branches, zones);
-  const branch = chosenBranch(session, branches);
-  const zone = deliveryZone(session, zones);
-  const { promotion, pricing } = priceOrder(session, settings, catalogue, zone, orderType, promotions);
+  if (blocker) {
+    // Nothing can be confirmed while the order cannot be placed.
+    session.review = null;
+    return `${dropped}${blocker}`;
+  }
   // A code that stopped running since the customer gave it is taken off and said so, never dropped in silence.
   let ended = null;
-  if (session.promoCode && !promotion) {
+  if (session.promoCode && !findPromotion(session.promoCode, promotions)) {
     ended = copy.promoInvalid(session.promoCode);
     session.promoCode = null;
   }
-  session.awaitingConfirmation = true;
+  const { terms, key, orderType, branch, zone, promotion, pricing } = orderTerms(session, settings, catalogue, branches, zones, promotions);
+  if (reviewIsValid(session.review) && session.review.key === key) session.review.createdAt = Date.now();
+  else session.review = { id: crypto.randomBytes(8).toString('hex'), key, terms, createdAt: Date.now(), shownSeq: null };
   const review = copy.reviewOrder({
     cart: describeCart(session.cart, catalogue, session.lang),
     // The area is kept under its English name for the website; the customer reads it in their own language.
@@ -216,10 +305,13 @@ export const reviewOrder = (session, settings, catalogue, branches = [], zones =
   return `${dropped}${ended ? `${ended}\n\n` : ''}${review}`;
 };
 
-const confirmButtons = (lang) => [
-  { id: 'order:confirm', title: t(lang).confirmButton },
-  { id: 'order:change', title: t(lang).changeButton },
+const confirmButtons = (session) => [
+  { id: `order:confirm:${session.review.id}`, title: t(session.lang).confirmButton },
+  { id: `order:change:${session.review.id}`, title: t(session.lang).changeButton },
 ];
+
+/** A reply that shows the summary: with its buttons, and marked so that sending it starts the wait for a yes. */
+const reviewReply = (session, text) => ({ text, buttons: session.review ? confirmButtons(session) : null, reviewId: session.review?.id || null });
 
 /** Everything the customer confirmed; any change after the review needs a new review. */
 const orderSnapshot = (session) =>
@@ -233,121 +325,191 @@ const photosFor = (numbers, catalogue, lang) =>
     .slice(0, 3)
     .map(({ item }) => ({ url: item.image.url, caption: `${lang === 'ar' && item.nameAr ? item.nameAr : item.nameEn} — ${money(item.price)}` }));
 
-/**
- * Places the order through the Mdawra API and, for online payment, sends the
- * link. Returns the text to show the customer.
- */
-export const placeOrder = async (session, settings, catalogue, branches = [], zones = [], promotions = []) => {
-  const copy = t(session.lang);
-  // Something in the cart left the menu since the summary: the customer confirmed an order that no longer exists,
-  // so they get the summary of what is left (it says what went) and confirm that one.
-  if (dropUnavailable(session, catalogue)) {
-    return `${copy.someUnavailable}\n\n${reviewOrder(session, settings, catalogue, branches, zones, promotions)}`;
-  }
-  const blocker = orderBlocker(session, settings, catalogue, branches, zones);
-  if (blocker) return blocker;
-  const { orderType } = missingForOrder(session, settings, branches, zones);
-  const branch = chosenBranch(session, branches);
-  const zone = deliveryZone(session, zones);
-  // The code travels only when it changes this order: the website refuses an order whose code does not apply.
-  const { promotion, pricing } = priceOrder(session, settings, catalogue, zone, orderType, promotions);
-  // The code stopped running between the summary and the confirmation: the customer saw a total with it, so
-  // nothing is placed. They get the summary again without the code and confirm that one.
-  if (session.promoCode && !promotion) {
-    session.awaitingConfirmation = false;
-    return reviewOrder(session, settings, catalogue, branches, zones, promotions);
-  }
-  const promoCode = promotion && pricing.promoApplied ? promotion.code : undefined;
+/** The menu, settings, branches, areas and codes an order is checked against, with the numbered catalogue. */
+const loadOrderStore = async () => {
+  const store = await loadStore();
+  return { ...store, catalogue: buildCatalogue(store.categories) };
+};
 
+/**
+ * The customer said yes to the summary they were shown (its button, or a plain yes right after it). Before
+ * anything is sent the order is priced again: if an item left the menu, the order can no longer be placed, or any
+ * term differs from the summary (a price, a fee, a code, the branch), nothing is placed. The customer gets the
+ * updated summary with new buttons and decides again.
+ */
+const confirmReview = async (session, store) => {
+  const copy = t(session.lang);
+  const { settings, catalogue, branches, zones, promotions } = store;
+  const agreed = session.review;
+  const again = () => reviewOrder(session, settings, catalogue, branches, zones, promotions);
+  if (dropUnavailable(session, catalogue)) return reviewReply(session, `${copy.someUnavailable}\n\n${again()}`);
+  const blocker = orderBlocker(session, settings, catalogue, branches, zones);
+  if (blocker) {
+    session.review = null;
+    return blocker;
+  }
+  const now = orderTerms(session, settings, catalogue, branches, zones, promotions);
+  if (now.key !== agreed.key) return reviewReply(session, `${copy.reviewChanged}\n\n${again()}`);
+  return placeOrder(session, store, agreed, now);
+};
+
+/**
+ * Sends the confirmed order to the website. The attempt and its idempotency key are on disk before the request
+ * goes out, and the review is used up, so nothing can send this order a second time. Returns the reply for the
+ * customer.
+ */
+const placeOrder = async (session, store, review, { terms, orderType, branch, zone }) => {
+  const { settings } = store;
   const c = session.customer;
   // The website takes Kuwait numbers: a customer on a foreign WhatsApp number gave a local one, and the kitchen
   // still gets the WhatsApp number in the notes.
   const ownNumber = kuwaitMobile(session.phone);
   const notes = [c.notes, ownNumber ? null : `WhatsApp: +${session.phone}`].filter(Boolean).join(' | ');
+  const payload = {
+    customerName: c.name,
+    customerPhone: ownNumber ? session.phone : c.phone || session.phone,
+    // The code travels only when it changes this order: the website refuses an order whose code does not apply.
+    promoCode: terms.promoCode || undefined,
+    orderType,
+    address: orderType === 'DELIVERY' ? composeAddress(c) : undefined,
+    area: zone ? zone.nameEn : c.area,
+    zoneId: zone ? zone.id : undefined,
+    block: c.block,
+    street: c.street,
+    building: c.building,
+    notes: notes || undefined,
+    deliveryLat: orderType === 'DELIVERY' && session.location ? session.location.lat : undefined,
+    deliveryLng: orderType === 'DELIVERY' && session.location ? session.location.lng : undefined,
+    pickupLocationId: branch ? branch.id : undefined,
+    paymentMethod: mdawraPaymentMethod(session.paymentMethod, settings),
+    // The language of the website's payment page.
+    lang: session.lang === 'ar' ? 'ar' : 'en',
+    channel: 'WHATSAPP',
+    items: session.cart.map((line) => ({ menuItemId: line.menuItemId, quantity: line.quantity, optionIds: line.optionIds })),
+  };
+  const attempt = checkouts.begin({
+    phone: session.phone,
+    lang: session.lang,
+    reviewId: review.id,
+    terms,
+    payload,
+    context: {
+      customer: { ...c },
+      location: session.location || null,
+      pickupBranch: branch ? branchName(branch, session.lang) : null,
+      // An order waiting on the website's payment page is hidden from the kitchen until it is paid.
+      heldUnpaid: session.paymentMethod === 'ONLINE' && payment.viaWebsite(),
+      contact: String(settings.contactPhone || '').trim() || null,
+    },
+  });
+  // The yes is used up: a second tap on the same button finds no summary waiting.
+  session.review = null;
+  sessions.save(session);
+  sessions.flushNow();
   let order;
   try {
-    order = await mdawra.createOrder({
-      customerName: c.name,
-      customerPhone: ownNumber ? session.phone : c.phone || session.phone,
-      promoCode,
-      orderType,
-      address: orderType === 'DELIVERY' ? composeAddress(c) : undefined,
-      area: zone ? zone.nameEn : c.area,
-      zoneId: zone ? zone.id : undefined,
-      block: c.block,
-      street: c.street,
-      building: c.building,
-      notes: notes || undefined,
-      deliveryLat: orderType === 'DELIVERY' && session.location ? session.location.lat : undefined,
-      deliveryLng: orderType === 'DELIVERY' && session.location ? session.location.lng : undefined,
-      pickupLocationId: branch ? branch.id : undefined,
-      paymentMethod: mdawraPaymentMethod(session.paymentMethod, settings),
-      // The language of the website's payment page.
-      lang: session.lang === 'ar' ? 'ar' : 'en',
-      channel: 'WHATSAPP',
-      items: session.cart.map((line) => ({ menuItemId: line.menuItemId, quantity: line.quantity, optionIds: line.optionIds })),
-    });
+    order = await mdawra.createOrder(payload, { idempotencyKey: attempt.key });
+    if (!mdawra.isOrder(order)) throw new Error('the website answered without an order');
   } catch (error) {
-    console.error('[flow] order creation failed', error.message);
-    // The website refused the code (it ended a moment ago): the order goes back to the customer without it, to
-    // confirm at the price they now see. It is never placed at a total they were not shown.
-    if (promoCode && (error.status === 404 || error.status === 422) && /code/i.test(error.message)) {
-      session.promoCode = null;
-      session.awaitingConfirmation = false;
-      mdawra.clearCache('promotions');
-      return `${copy.promoEnded(promoCode)}\n\n${reviewOrder(session, settings, catalogue, branches, zones, [])}`;
-    }
-    // 502: the website could not open its payment page, and cancelled the order it had just made.
-    if (error.status === 502 && payment.viaWebsite()) return copy.paymentPageDown;
-    // No answer in time: the website may still have placed the order, so "try again" would risk a second one.
-    if (mdawra.timedOut(error)) return copy.orderUnsure(String(settings.contactPhone || '').trim() || null);
-    // 409: something the menu here did not know yet (sold out, branch closed). The next message reads it fresh.
-    if (error.status === 409) mdawra.clearCache();
-    return error.status === 409 || error.status === 422 ? error.message : copy.orderFailed;
+    return orderNotPlaced(session, store, attempt, error);
   }
+  return completeOrder(attempt, order);
+};
 
+/** The order request failed. What the customer hears depends on whether the order can exist (see mdawra.orderFailure). */
+const orderNotPlaced = async (session, store, attempt, error) => {
+  const copy = t(session.lang);
+  const { settings, catalogue, branches, zones, promotions } = store;
+  console.error('[flow] order creation failed', error.message);
+  const kind = mdawra.orderFailure(error);
+  if (kind === 'uncertain') {
+    // It may have gone through. Nothing more is sent for this customer until that is known (reconcileOnce).
+    checkouts.markUncertain(attempt, error.message);
+    await orders.notifyKitchen(t('en').kitchenUncertain(attempt.payload.customerName, attempt.phone, attempt.terms.total));
+    return copy.orderUnsure(contactText(settings.contactPhone, session.lang));
+  }
+  checkouts.settle(attempt, 'REJECTED', { reason: String(error.message || '').slice(0, 300) });
+  // The website refused the code (it ended a moment ago): the order goes back to the customer without it, to
+  // confirm at the price they now see. It is never placed at a total they were not shown.
+  const promoCode = attempt.payload.promoCode;
+  if (promoCode && (error.status === 404 || error.status === 422) && /code/i.test(error.message)) {
+    session.promoCode = null;
+    mdawra.clearCache('promotions');
+    return reviewReply(session, `${copy.promoEnded(promoCode)}\n\n${reviewOrder(session, settings, catalogue, branches, zones, [])}`);
+  }
+  // The website could not open its payment page, and cancelled the order it had just made.
+  if (kind === 'payment_page_down') return reviewReply(session, `${copy.paymentPageDown}\n\n${reviewOrder(session, settings, catalogue, branches, zones, promotions)}`);
+  // 409: something the menu here did not know yet (sold out, branch closed). The next message reads it fresh.
+  if (error.status === 409) mdawra.clearCache();
+  return error.status === 409 || error.status === 422 ? error.message : copy.orderFailed;
+};
+
+/**
+ * The website made the order. Before the customer is told anything, the answer is checked against what they
+ * agreed to: the total, and for an online payment a payment page that can be opened. An online order without one
+ * stays unpaid and unannounced to the kitchen; it never turns into cash or card on delivery. Also used when an
+ * uncertain attempt turns out to have gone through, so everything it needs is on the attempt, not in the chat.
+ */
+const completeOrder = async (attempt, received) => {
+  const copy = t(attempt.lang);
+  const { terms, context, phone, lang } = attempt;
+  // The tracking answer (used when the team settles an attempt by hand) has no customer on it.
+  const order = { customerName: attempt.payload.customerName, customerPhone: attempt.payload.customerPhone, paymentMethod: attempt.payload.paymentMethod, address: attempt.payload.address, notes: attempt.payload.notes, ...received };
+  checkouts.settle(attempt, 'PLACED', { orderId: order.id, orderNumber: order.orderNumber });
+  const session = sessions.get(phone);
   session.lastOrderId = order.id;
   session.lastOrderNumber = order.orderNumber;
-  const items = orderItemsText(order, session.lang);
-  let paymentMethod = session.paymentMethod;
-  let paymentReference = null;
-  let paymentUrl = null;
-  let reply;
-  if (payment.viaWebsite()) {
-    // The website decided: with a payment page for this order it waits, unseen by the kitchen, until it is paid.
-    // Without one it was placed to be paid on delivery, and the kitchen already has it.
-    const kitchenText = orders.orderSummaryForKitchen(order, c, session.location);
-    const pickupBranch = branch ? branchName(branch, session.lang) : null;
-    if (order.paymentUrl) {
-      orders.track({ order, phone: session.phone, lang: session.lang, paymentMethod: 'ONLINE', paymentUrl: order.paymentUrl, pickupBranch, paidThroughWebsite: true, kitchenText });
-      reply = copy.payNow(order.orderNumber, order.total, order.paymentUrl, items);
-    } else {
-      orders.track({ order, phone: session.phone, lang: session.lang, paymentMethod: paymentMethod === 'ONLINE' ? 'CARD' : paymentMethod, pickupBranch });
-      await orders.notifyKitchen(kitchenText);
-      reply = copy.orderPlaced(order.orderNumber, order.total, items);
-    }
-    sessions.resetOrder(session);
-    return reply;
+  const items = orderItemsText(order, lang);
+  const kitchenText = orders.orderSummaryForKitchen(order, context.customer || {}, context.location);
+  const pickupBranch = context.pickupBranch || null;
+  const contact = contactText(context.contact, lang);
+  const total = Number(order.total);
+  const notes = [];
+  if (Math.abs(total - Number(terms.total)) > 0.0005) {
+    // The website priced the order differently from the summary. It cannot be undone from here, so the customer
+    // is told the real amount at once and the team is alerted.
+    console.error(`[flow] order ${order.orderNumber}: the website's total ${total} differs from the summary's ${terms.total}`);
+    notes.push(copy.totalChanged(terms.total, total));
+    await orders.notifyKitchen(t('en').kitchenTotalMismatch(order.orderNumber, terms.total, total));
   }
-  if (paymentMethod === 'ONLINE' && payment.isOnlinePaymentEnabled()) {
-    try {
-      const link = await payment.createPaymentLink({ order, phone: session.phone, lang: session.lang });
-      paymentReference = link.reference;
-      paymentUrl = link.url;
-      reply = copy.payNow(order.orderNumber, order.total, link.url, items);
-    } catch (error) {
-      console.error('[flow] payment link failed', error.message);
-      paymentMethod = 'CASH';
-      reply = `${copy.orderPlaced(order.orderNumber, order.total, items)}\n${copy.paymentLinkUnavailable}`;
+  let reply;
+  if (terms.paymentMethod !== 'ONLINE') {
+    orders.track({ order, phone, lang, paymentMethod: terms.paymentMethod, pickupBranch });
+    await orders.notifyKitchen(kitchenText, { kind: 'new-order', subject: order.id });
+    reply = copy.orderPlaced(order.orderNumber, total, items);
+  } else if (payment.viaWebsite()) {
+    const url = usableUrl(order.paymentUrl);
+    if (order.paymentStatus === 'PAID') {
+      // The website itself says it is paid.
+      orders.track({ order, phone, lang, paymentMethod: 'ONLINE', pickupBranch, paid: true });
+      await orders.notifyKitchen(`${kitchenText}\nPAID online — start preparing.`, { kind: 'new-order', subject: order.id });
+      reply = copy.orderPlaced(order.orderNumber, total, items);
+    } else if (url) {
+      // It waits on the website's payment page, unseen by the kitchen, until it is paid.
+      orders.track({ order, phone, lang, paymentMethod: 'ONLINE', paymentUrl: url, pickupBranch, paidThroughWebsite: true, kitchenText });
+      reply = copy.payNow(order.orderNumber, total, url, items);
+    } else {
+      // No payment page and no proof of payment: not confirmed, and the kitchen's notice is held back.
+      console.error(`[flow] order ${order.orderNumber}: online payment chosen, but the website sent no payment page`);
+      orders.track({ order, phone, lang, paymentMethod: 'ONLINE', pickupBranch, paidThroughWebsite: order.paymentStatus === 'PENDING', kitchenText });
+      await orders.notifyKitchen(t('en').kitchenPaymentProblem(order.orderNumber, phone));
+      reply = copy.payLinkMissing(order.orderNumber, contact);
     }
   } else {
-    paymentMethod = paymentMethod === 'ONLINE' ? 'CASH' : paymentMethod;
-    reply = copy.orderPlaced(order.orderNumber, order.total, items);
+    let link = null;
+    try {
+      link = await payment.createPaymentLink({ order, phone, lang });
+      if (!usableUrl(link?.url)) throw new Error('the payment provider answered without a payment link');
+    } catch (error) {
+      console.error('[flow] payment link failed', error.message);
+      link = null;
+    }
+    // Unpaid either way: the kitchen's notice waits for the payment, and "link" makes a new link when this one failed.
+    orders.track({ order, phone, lang, paymentMethod: 'ONLINE', paymentReference: link?.reference || null, paymentUrl: link ? usableUrl(link.url) : null, pickupBranch, kitchenText });
+    reply = link ? copy.payNow(order.orderNumber, total, usableUrl(link.url), items) : copy.payLinkLater(order.orderNumber);
   }
-  orders.track({ order, phone: session.phone, lang: session.lang, paymentMethod, paymentReference, paymentUrl, pickupBranch: branch ? branchName(branch, session.lang) : null });
-  await orders.notifyKitchen(orders.orderSummaryForKitchen(order, c, session.location) + (paymentMethod === 'ONLINE' ? '\n(awaiting online payment)' : ''));
   sessions.resetOrder(session);
-  return reply;
+  return [reply, ...notes].join('\n\n');
 };
 
 /** The order's lines as the kitchen recorded them, so the customer sees exactly what was ordered. */
@@ -362,14 +524,27 @@ const orderItemsText = (order, lang) =>
 
 const orderStatus = async (session) => {
   const copy = t(session.lang);
-  if (!session.lastOrderId) return copy.noOrders;
+  const orderId = session.lastOrderId || orders.forPhone(session.phone)[0]?.id;
+  const none = async () => copy.noOrders((await teamContact(session.lang)).contact);
+  if (!orderId) return none();
   try {
-    const order = await mdawra.trackOrder(session.lastOrderId);
+    const order = await mdawra.trackOrder(orderId);
     return copy.lastOrderStatus(order.orderNumber, order.status);
   } catch (error) {
     // Only "no such order" means there is none; a website that did not answer is said as that.
-    return error.status === 404 ? copy.noOrders : copy.statusUnavailable;
+    return error.status === 404 ? none() : copy.statusUnavailable;
   }
+};
+
+/** Every delivery area, under the branch that serves it, in the customer's language. */
+const deliveryAreasText = (zones, branches, lang) => {
+  const groups = new Map();
+  for (const zone of zones) {
+    const branch = branches.find((b) => b.id === zone.branch?.id || b.id === zone.branchId) || zone.branch;
+    const name = branch ? branchName(branch, lang) : '';
+    groups.set(name, [...(groups.get(name) || []), zoneName(zone, lang)]);
+  }
+  return t(lang).deliveryAreas([...groups]);
 };
 
 /** Categories and items a customer can order right now, in menu order. */
@@ -509,7 +684,7 @@ const chooseBranch = async (session, branchId) => {
   if (!branch) return branchesMenu(session.lang);
   session.orderType = 'PICKUP';
   session.pickupLocationId = branch.id;
-  session.awaitingConfirmation = false;
+  session.review = null;
   const { open, hours, opens } = branchStatus(branch);
   const ar = session.lang === 'ar';
   const details = [ar ? branch.addressAr || branch.addressEn : branch.addressEn, ar ? branch.directionsAr || branch.directionsEn : branch.directionsEn, branch.phone && `☎️ ${branch.phone}`]
@@ -555,8 +730,9 @@ const paymentLinkReply = async (session) => {
     // With the payment page off, "pay on delivery" is only said where the restaurant takes it.
     const settings = await mdawra.getSettings();
     if (!payment.isOnlinePaymentEnabled(settings)) return paymentChoices(settings).length ? copy.onlinePaymentOff : copy.noPaymentNow;
-    const waiting = orders.forPhone(session.phone).find((o) => o.paidThroughWebsite && !o.paid && o.paymentUrl && !['DELIVERED', 'CANCELLED'].includes(o.status));
-    if (waiting) return copy.payNow(waiting.orderNumber, waiting.total, waiting.paymentUrl);
+    const waiting = orders.forPhone(session.phone).find((o) => o.paymentMethod === 'ONLINE' && !o.paid && !['DELIVERED', 'CANCELLED'].includes(o.status));
+    // An order whose payment page never arrived has no link to send again: the customer is told so, not given cash.
+    if (waiting) return waiting.paymentUrl ? copy.payNow(waiting.orderNumber, waiting.total, waiting.paymentUrl) : copy.payLinkMissing(waiting.orderNumber, contactText(settings.contactPhone, session.lang));
   }
   if (!payment.viaWebsite() && !payment.isOnlinePaymentEnabled()) return copy.onlinePaymentOff;
   const entry = payment.viaWebsite()
@@ -564,11 +740,19 @@ const paymentLinkReply = async (session) => {
     : orders.forPhone(session.phone).find((o) => !['DELIVERED', 'CANCELLED'].includes(o.status) && (o.paymentMethod !== 'ONLINE' || !o.paid));
   if (entry) {
     if (!entry.paymentUrl || entry.paymentMethod !== 'ONLINE') {
-      const link = await payment.createPaymentLink({
-        order: { id: entry.id, orderNumber: entry.orderNumber, total: entry.total, customerName: session.customer?.name || session.waName || 'Customer' },
-        phone: session.phone,
-        lang: session.lang,
-      });
+      let link;
+      try {
+        link = await payment.createPaymentLink({
+          order: { id: entry.id, orderNumber: entry.orderNumber, total: entry.total, customerName: session.customer?.name || session.waName || 'Customer' },
+          phone: session.phone,
+          lang: session.lang,
+        });
+        if (!usableUrl(link?.url)) throw new Error('the payment provider answered without a payment link');
+      } catch (error) {
+        // The order stays as it was (an online one unpaid, a cash one cash): nothing is switched on a failure.
+        console.error('[flow] payment link failed', error.message);
+        return copy.payLinkLater(entry.orderNumber);
+      }
       const switched = entry.paymentMethod !== 'ONLINE';
       Object.assign(entry, { paymentMethod: 'ONLINE', paid: false, paymentUrl: link.url, paymentReference: link.reference, paymentRequestedAt: Date.now() });
       orders.update(entry);
@@ -579,19 +763,37 @@ const paymentLinkReply = async (session) => {
   if (session.cart?.length) {
     const { categories, settings, branches, zones, promotions } = await loadStore();
     session.paymentMethod = 'ONLINE';
-    session.awaitingConfirmation = false;
-    const text = reviewOrder(session, settings, buildCatalogue(categories), branches, zones, promotions);
-    return { text, buttons: session.awaitingConfirmation ? confirmButtons(session.lang) : null };
+    return reviewReply(session, reviewOrder(session, settings, buildCatalogue(categories), branches, zones, promotions));
   }
   return copy.noOrderToPay;
 };
 
+/**
+ * Alerts the team number and says how that went, so the customer is told what really happened: 'sent' (WhatsApp
+ * took the alert), 'failed' (it refused it for now; it is tried again, but nothing is promised) or 'none' (no team
+ * number is set). An alert that was taken and later turns out not to have been delivered gets the customer a
+ * correction with the restaurant's phone.
+ */
+const alertTeam = async (session, text, kind) => {
+  const { contact } = await teamContact(session.lang);
+  const correction = { to: session.phone, message: { type: 'text', text: t(session.lang).teamUnreachable(contact) } };
+  const { outcome } = await orders.notifyKitchen(text, { kind, fallback: correction });
+  return { contact, outcome };
+};
+
+/** "Someone will get back to you" only when the alert went out; the restaurant's phone otherwise. */
+const handoffReply = async (session, text) => {
+  const { contact, outcome } = await alertTeam(session, t('en').kitchenHuman(session.phone, text), 'handoff');
+  return outcome === 'failed' ? t(session.lang).teamUnreachable(contact) : t(session.lang).humanHandoff(contact, outcome === 'sent');
+};
+
 /** Logs the complaint, alerts the team and gives the customer a reference. */
 const logComplaint = async (session, text) => {
+  const copy = t(session.lang);
   const record = orders.recordComplaint({ phone: session.phone, name: session.customer?.name || session.waName, orderNumber: session.lastOrderNumber, text });
-  await orders.notifyKitchen(t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text));
-  const { contact, alerted } = await teamContact();
-  return t(session.lang).complaintLogged(record.ref, contact, alerted);
+  const { contact, outcome } = await alertTeam(session, t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text), 'complaint');
+  // The complaint is logged either way; who will see it soon depends on whether the alert went out.
+  return outcome === 'failed' ? `${copy.complaintLogged(record.ref, null, false)} ${copy.teamUnreachable(contact)}` : copy.complaintLogged(record.ref, contact, outcome === 'sent');
 };
 
 const MENU_WORDS = /^(main menu|options|help|القائمة|قائمة|القائمة الرئيسية|مساعدة)[\s!.؟?]*$/i;
@@ -601,10 +803,19 @@ const CATALOGUE_WORDS = /^(menu|the menu|catalog(ue)?|المنيو|منيو)[\s!
 const asksForLink = (typed) => typed.split(/\s+/).length <= 6 && /(\blink\b|رابط|لينك|الرابط)/i.test(typed) && !/(\bmenu\b|منيو|قائمة|موقع|location)/i.test(typed);
 const GREETING = /^(hi+|hello+|hey+|hala|salam|good (morning|evening)|السلام عليكم|سلام|هلا|هلا والله|هلا وغلا|مرحبا|مرحبًا|أهلا|اهلا|مساء الخير|صباح الخير)[\s!.,،؟?]*$/i;
 
+/**
+ * The language a typed keyword asks for. Arabic script is Arabic. Two English words or more ("main menu",
+ * "send the link") are English. One Latin word ("menu", "link", "help") keeps the conversation's language:
+ * customers writing in Arabic type those words too.
+ */
+const keywordLang = (typed, current) => (/[\u0600-\u06FF]/.test(typed) ? 'ar' : /[a-z]/i.test(typed) && typed.split(/\s+/).length > 1 ? 'en' : current);
+
 /** Taps on the main menu and the catalogue lists, plus the "menu" and "link" keywords. */
 const handleMenu = async (session, { replyId, text }) => {
-  const copy = t(session.lang);
   const typed = (text || '').trim();
+  // A keyword used to be answered in the language of the customer's earlier messages, whatever it was written in.
+  if (!replyId && (MENU_WORDS.test(typed) || CATALOGUE_WORDS.test(typed) || asksForLink(typed))) session.lang = keywordLang(typed, session.lang);
+  const copy = t(session.lang);
   if (replyId === 'menu:browse') return catalogueMenu(session.lang, session.phone);
   if (replyId === 'menu:pickup') return branchesMenu(session.lang);
   const branchTap = /^branch:(.+)$/.exec(replyId || '');
@@ -615,11 +826,7 @@ const handleMenu = async (session, { replyId, text }) => {
     session.complaint = { stage: 'DESCRIBE' };
     return copy.complaintAsk;
   }
-  if (replyId === 'menu:team') {
-    await orders.notifyKitchen(t('en').kitchenHuman(session.phone, 'Tapped "Talk to our team"'));
-    const { contact, alerted } = await teamContact();
-    return copy.humanHandoff(contact, alerted);
-  }
+  if (replyId === 'menu:team') return handoffReply(session, 'Tapped "Talk to our team"');
   const category = /^cat:(.+):(\d+)$/.exec(replyId || '');
   if (category) return itemsMenu(session.lang, category[1], Number(category[2]));
   if (!replyId && MENU_WORDS.test(typed)) return mainMenu(session.lang);
@@ -647,18 +854,42 @@ export const runAgent = async (session, text) => {
   const ownLang = !/^\s*\[/.test(text || '') && /[؀-ۿa-z]/i.test(text || '');
   if (ownLang) session.lang = detectLang(text, session.lang);
 
+  const recent = session.history.slice(-4);
   sessions.remember(session, 'user', text);
+  const system = systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones, promotions: config.promoCodes ? promotions : null, areasNamed: zonesNamedIn(text, zones) });
+  const ask = (extra = []) =>
+    openai.completeJson({ system, messages: [...session.history.map((h) => ({ role: h.role, content: h.content })), ...extra], schema: RESPONSE_SCHEMA, schemaName: 'sales_turn' });
   let result;
   try {
-    result = await openai.completeJson({
-      system: systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones, promotions: config.promoCodes ? promotions : null }),
-      messages: session.history.map((h) => ({ role: h.role, content: h.content })),
-      schema: RESPONSE_SCHEMA,
-      schemaName: 'sales_turn',
-    });
+    result = await ask();
   } catch (error) {
     console.error('[flow] completion failed', error.message);
     return copy.aiUnavailable;
+  }
+  // Nothing enters the cart that the customer did not ask for (see unaskedAdds). The model is told what it got
+  // wrong and answers the message again, so its reply fits the cart; whatever it then still adds unasked is left
+  // out here and the customer is told, in fixed words, how to get it.
+  let notAddedNote = null;
+  const itemNames = (entries) => entries.map((entry) => localName(entry.item, session.lang)).join(session.lang === 'ar' ? ' و' : ' and ');
+  const unasked = unaskedAdds(result, { cart: session.cart, catalogue, text, recent });
+  if (unasked.length) {
+    const wrong = unasked.map((entry) => `"${entry.item.nameEn}"`).join(' and ');
+    console.warn(`[flow] the model added ${unasked.length} item(s) the customer did not ask for; asking it again`);
+    try {
+      result = await ask([
+        {
+          role: 'system',
+          content: `Your answer put ${wrong} in "add", but the customer did not ask for ${wrong} in their latest message. Answer their latest message again. Put in "add" only what they asked for in it. If you believe they may also want ${wrong}, ask them in your reply; do not add it and do not say it was added.`,
+        },
+      ]);
+    } catch (error) {
+      console.error('[flow] second completion failed, using the first without the unasked items', error.message);
+    }
+    const still = unaskedAdds(result, { cart: session.cart, catalogue, text, recent });
+    if (still.length) {
+      result = { ...result, add: (result.add || []).filter((add) => !still.some((entry) => entry.no === add.item)) };
+      notAddedNote = t(session.lang).notAdded(itemNames(still), still.length > 1);
+    }
   }
 
   if (!ownLang && (result.lang === 'ar' || result.lang === 'en')) session.lang = result.lang;
@@ -666,12 +897,9 @@ export const runAgent = async (session, text) => {
   const detailsBefore = JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]);
   const { cart, missingOptions } = applyCartChanges(session.cart, result, catalogue);
   session.cart = cart;
-  const refusedBefore = session.paymentRefused;
+  // "Can I pay cash?" under the order summary is a question, not a yes: whatever the model answers, it can only
+  // bring the summary again (which says that way of paying is not available), never place the order.
   applyCustomerDetails(session, result, { onlinePayment, allowed: paymentChoices(settings) });
-  // "Can I pay cash?" under the order summary is a question, not a yes. The summary is shown again, saying that
-  // way of paying is not available, and only a yes to that one places the order. Once told, a later yes counts
-  // even if the model names the refused method again.
-  if (session.paymentRefused && session.paymentRefused !== refusedBefore) session.awaitingConfirmation = false;
   applyBranchChoice(session, result, branches);
   settleOrderType(session, settings);
   // A promo code is checked here against the codes running on the website, and the customer is told the result in
@@ -687,13 +915,13 @@ export const runAgent = async (session, text) => {
     } else if (!promotion) {
       promoNote = t(session.lang).promoInvalid(given);
       // "Use code X and confirm": the code was refused, so the order is shown again rather than placed without it.
-      session.awaitingConfirmation = false;
+      session.review = null;
     } else if (session.promoCode !== promotion.code) {
       session.promoCode = promotion.code;
       promoNote = t(session.lang).promoAdded(promotion.code, (session.lang === 'ar' && promotion.titleAr) || promotion.titleEn || null);
     }
   }
-  if (orderSnapshot(session) !== before) session.awaitingConfirmation = false;
+  if (orderSnapshot(session) !== before) session.review = null;
   // This message gave the last missing detail: show the summary with Confirm / Change rather than letting the
   // model ask for something it no longer needs (it asked pickup customers for an address).
   const completedDetails =
@@ -712,6 +940,7 @@ export const runAgent = async (session, text) => {
   let cta = null;
   let menuText = null;
   let locations = null;
+  let reviewId = null;
   /** Adds a reply that may carry buttons, a list, catalogue messages or the order form alongside its text. */
   const attach = (extra) => {
     if (!extra) return;
@@ -724,10 +953,12 @@ export const runAgent = async (session, text) => {
     flow = extra.flow || flow;
     cta = extra.cta || cta;
     menuText = extra.menuText || menuText;
+    reviewId = extra.reviewId || reviewId;
   };
   if (droppedNote) parts.push(droppedNote);
   if (missingOptions.length) parts.push(missingOptionsNote(session.lang, missingOptions));
   if (promoNote) parts.push(promoNote);
+  if (notAddedNote) parts.push(notAddedNote);
   switch (action) {
     case 'show_menu':
       list = mainMenu(session.lang).list;
@@ -765,36 +996,40 @@ export const runAgent = async (session, text) => {
         parts.push(t(session.lang).complaintAsk);
       }
       break;
+    case 'delivery_areas':
+      // The whole list, from the website: the model named three areas "and many more", or promised a list.
+      if (zones.length) {
+        parts[0] = null;
+        parts.push(deliveryAreasText(zones, branches, session.lang));
+      }
+      break;
     case 'show_cart':
-      parts.push(describeCart(session.cart, catalogue, session.lang));
+      // Only the real cart: the model's own line listed the items a second time.
+      parts[0] = session.cart.length ? t(session.lang).cartIntro : t(session.lang).cartEmpty;
+      if (session.cart.length) parts.push(describeCart(session.cart, catalogue, session.lang));
       break;
     case 'clear_cart':
       session.cart = [];
-      session.awaitingConfirmation = false;
+      session.review = null;
       parts.push(t(session.lang).cartCleared);
       break;
     case 'order_status':
+      // The answer itself, without "let me check" in front of it.
+      parts[0] = null;
       parts.push(await orderStatus(session));
       break;
-    case 'human': {
-      await orders.notifyKitchen(t('en').kitchenHuman(session.phone, text));
-      const { contact, alerted } = await teamContact();
+    case 'human':
       parts[0] = null;
-      parts.push(t(session.lang).humanHandoff(contact, alerted));
+      parts.push(await handoffReply(session, text));
       break;
-    }
     case 'place_order':
-      // First request shows the real order for a yes; only the confirmation afterwards places it.
+      // The model can ask for the summary; it can never place the order. Only the customer's own yes does that:
+      // the Confirm button of this summary, or a plain yes right after it (see processInbound).
       if (missingOptions.length) break;
       // Only the system speaks here: the model's line ("placing it now!", "what is your address?") could
       // contradict the real outcome — a summary, a missing detail, a closed branch or the minimum order.
       parts[0] = null;
-      if (session.awaitingConfirmation) {
-        parts.push(await placeOrder(session, settings, catalogue, branches, zones, promotions));
-      } else {
-        parts.push(reviewOrder(session, settings, catalogue, branches, zones, promotions));
-        if (session.awaitingConfirmation) buttons = confirmButtons(session.lang);
-      }
+      attach(reviewReply(session, reviewOrder(session, settings, catalogue, branches, zones, promotions)));
       break;
     default:
       break;
@@ -802,40 +1037,47 @@ export const runAgent = async (session, text) => {
   const reply = parts.filter(Boolean).join('\n\n');
   // Remember what the customer actually saw, so the model does not build on a line that was replaced. What the
   // system said about a promo code or a sold-out item is kept with the model's own line, so it is not said twice.
-  sessions.remember(session, 'assistant', parts[0] === result.reply ? [result.reply, droppedNote, promoNote].filter(Boolean).join('\n\n') : reply);
+  sessions.remember(session, 'assistant', parts[0] === result.reply ? [result.reply, droppedNote, promoNote, notAddedNote].filter(Boolean).join('\n\n') : reply);
   sessions.save(session);
-  return { text: reply, buttons, list, productLists, catalogMessage, flow, cta, menuText, locations, photos: photosFor(result.photos, catalogue, session.lang) };
+  return { text: reply, buttons, list, productLists, catalogMessage, flow, cta, menuText, locations, reviewId, photos: photosFor(result.photos, catalogue, session.lang) };
 };
 
-/** Confirm / Change buttons under the order review; confirming places the order without asking the model. */
+/**
+ * Confirm / Change buttons under an order summary. Each button carries the id of the summary it was sent with:
+ * Confirm places the order only when that summary is the one waiting now, and a button under an older summary
+ * (or one from before buttons carried an id) neither places anything nor undoes the newer summary. It brings the
+ * current summary back instead.
+ */
 const handleOrderButton = async (session, replyId, title) => {
-  if (replyId === 'order:change') {
-    session.awaitingConfirmation = false;
+  const tap = /^order:(confirm|change|review)(?::([\w-]+))?$/.exec(replyId || '');
+  if (!tap) return null;
+  const [, what, tappedId] = tap;
+  const copy = t(session.lang);
+  const current = shownReview(session);
+  const mine = Boolean(current && tappedId && current.id === tappedId);
+  const summary = async (lead) => {
+    const { settings, catalogue, branches, zones, promotions } = await loadOrderStore();
+    const text = reviewOrder(session, settings, catalogue, branches, zones, promotions);
+    return reviewReply(session, lead && session.review ? `${lead}\n\n${text}` : text);
+  };
+  // "Review my order" under a chosen branch: the order summary with Confirm / Change, or what is still missing.
+  if (what === 'review') return summary();
+  if (what === 'change') {
+    if (!mine && current) return summary(copy.reviewOutdated);
+    session.review = null;
     sessions.remember(session, 'user', title);
-    sessions.remember(session, 'assistant', t(session.lang).whatToChange);
-    return t(session.lang).whatToChange;
+    sessions.remember(session, 'assistant', copy.whatToChange);
+    return copy.whatToChange;
   }
-  if (replyId === 'order:review') {
-    // "Review my order" under a chosen branch: the order summary with Confirm / Change, or what is still missing.
-    const { categories, settings, branches, zones, promotions } = await loadStore();
-    session.awaitingConfirmation = false;
-    const text = reviewOrder(session, settings, buildCatalogue(categories), branches, zones, promotions);
-    return { text, buttons: session.awaitingConfirmation ? confirmButtons(session.lang) : null };
+  if (mine) {
+    const reply = await confirmReview(session, await loadOrderStore());
+    sessions.remember(session, 'user', title);
+    sessions.remember(session, 'assistant', typeof reply === 'string' ? reply : reply.text);
+    return reply;
   }
-  if (replyId !== 'order:confirm') return null;
-  if (!session.awaitingConfirmation) {
-    // An old Confirm button, or the order changed since: show where the order stands instead of guessing.
-    // Nothing in the cart means the order behind this button is already placed (a second tap): say how it stands.
-    if (!session.cart?.length) return session.lastOrderId ? orderStatus(session) : null;
-    const { categories, settings, branches, zones, promotions } = await loadStore();
-    const text = reviewOrder(session, settings, buildCatalogue(categories), branches, zones, promotions);
-    return { text, buttons: session.awaitingConfirmation ? confirmButtons(session.lang) : null };
-  }
-  const { categories, settings, branches, zones, promotions } = await loadStore();
-  const reply = await placeOrder(session, settings, buildCatalogue(categories), branches, zones, promotions);
-  sessions.remember(session, 'user', title);
-  sessions.remember(session, 'assistant', reply);
-  return reply;
+  // Nothing in the cart means the order behind this button is already placed (a second tap): say how it stands.
+  if (!session.cart?.length) return session.lastOrderId ? orderStatus(session) : null;
+  return summary(copy.reviewOutdated);
 };
 
 /**
@@ -881,10 +1123,10 @@ export const handleAfterSales = async (session, { text, replyId, picked = false 
     const entry = orders.get(buttonMatch[2]);
     if (!entry || entry.phone !== session.phone) return null;
     if (buttonMatch[1] === 'notreceived') {
-      await orders.notifyKitchen(t('en').kitchenProblem(entry.orderNumber, entry.phone));
+      const { contact, outcome } = await alertTeam(session, t('en').kitchenProblem(entry.orderNumber, entry.phone), 'not-received');
       orders.untrack(entry.id);
-      const { contact, alerted } = await teamContact();
-      return copy.receiptProblem(contact, alerted);
+      // "I have alerted the restaurant" only when the alert went out.
+      return copy.receiptProblem(contact, outcome === 'sent');
     }
     session.feedback = { orderId: entry.id, stage: 'RATING' };
     return `${copy.receiptThanks} ${copy.askRating}`;
@@ -973,17 +1215,206 @@ const apologise = async (phone, error) => {
   throw error;
 };
 
-export const handleInbound = (input) => {
-  if (overLimit(input.phone, input.waName)) return Promise.resolve();
-  const run = (queues.get(input.phone) || Promise.resolve()).then(() => processInbound(input).catch((error) => apologise(input.phone, error)));
-  // The next message waits for this one whether it worked or not.
+/** Runs a task for one customer after everything already waiting for them, never beside it. */
+const inTurn = (phone, task) => {
+  const run = (queues.get(phone) || Promise.resolve()).then(task);
+  // The next one waits for this one whether it worked or not.
   const tail = run.catch(() => {});
-  queues.set(input.phone, tail);
+  queues.set(phone, tail);
   tail.then(() => {
-    if (queues.get(input.phone) === tail) queues.delete(input.phone);
+    if (queues.get(phone) === tail) queues.delete(phone);
   });
   return run;
 };
+
+/**
+ * `eventId` is the message's id in the inbound log (inbox.js), when it came through the webhook or the menu page.
+ * It is put on the conversation before anything changes and moved to `handled` when the turn is over, and the
+ * conversation is saved with it: after a restart that tells whether the message left anything behind (`recover`).
+ */
+export const handleInbound = (input) => {
+  const { eventId = null } = input;
+  if (overLimit(input.phone, input.waName)) {
+    if (eventId) inbox.done(eventId);
+    return Promise.resolve();
+  }
+  return inTurn(input.phone, async () => {
+    if (!eventId) return processInbound(input).catch((error) => apologise(input.phone, error));
+    sessions.get(input.phone, input.waName).inFlight = eventId;
+    inbox.start(eventId);
+    try {
+      return await processInbound(input).catch((error) => apologise(input.phone, error));
+    } finally {
+      const session = sessions.get(input.phone);
+      session.inFlight = null;
+      session.handled = eventId;
+      sessions.save(session);
+      sessions.flushNow();
+      inbox.done(eventId);
+    }
+  });
+};
+
+/**
+ * After a restart: picks up what was under way when the service stopped (needs DATA_DIR; without it there is
+ * nothing to pick up). Exported so tests can stand in for a restart.
+ *
+ * - An order that was being sent: nobody saw the website's answer. It is already UNCERTAIN (checkouts.js); here
+ *   the customer and the team are told, as they would have been.
+ * - A message that was waiting its turn is handled now, in the order it arrived, if it is recent enough.
+ * - A message that was being handled: if the conversation was saved after it, it is done. If nothing of it was
+ *   saved, it is handled again. If it was saved halfway (an item may already be in the cart), handling it again
+ *   could do things twice, so the customer is asked to send it again instead.
+ */
+export const recover = async ({ now = Date.now() } = {}) => {
+  const summary = { ordersToCheck: 0, replayed: 0, askedAgain: 0 };
+  for (const attempt of checkouts.interrupted()) {
+    summary.ordersToCheck += 1;
+    await tellCustomer(attempt, t(attempt.lang).orderUnsure(contactText(attempt.context?.contact, attempt.lang)));
+    await orders.notifyKitchen(t('en').kitchenUncertain(attempt.payload.customerName, attempt.phone, attempt.terms.total), { kind: 'check-needed' });
+    checkouts.noticed(attempt);
+  }
+  const { pending, interrupted } = inbox.takeLeftover();
+  const replay = [...pending];
+  const askAgain = new Set();
+  for (const event of interrupted) {
+    const session = sessions.peek(event.phone);
+    if (session?.handled === event.id) inbox.done(event.id);
+    else if (session?.inFlight === event.id) {
+      session.inFlight = null;
+      sessions.save(session);
+      askAgain.add(event.phone);
+      inbox.done(event.id);
+    } else replay.push(event);
+  }
+  const waiting = [];
+  for (const event of replay.sort((a, b) => a.at - b.at)) {
+    // Too old to answer, or behind a message that cannot be handled again: asked for again with it.
+    if (askAgain.has(event.phone) || now - event.at > config.inbound.replayMinutes * 60 * 1000) {
+      askAgain.add(event.phone);
+      inbox.done(event.id);
+      continue;
+    }
+    summary.replayed += 1;
+    waiting.push(handleInbound({ ...event.input, phone: event.phone, eventId: event.id }).catch((error) => console.error('[recover] failed handling message', event.id, error.message)));
+  }
+  for (const phone of askAgain) {
+    // An order of theirs that was being sent has been spoken for above: one message is enough.
+    if (checkouts.openFor(phone)) continue;
+    summary.askedAgain += 1;
+    try {
+      await wa.sendText(phone, t(sessions.get(phone).lang).interrupted);
+    } catch (error) {
+      console.error('[recover] could not ask a customer to send their message again', error.message);
+    }
+  }
+  await Promise.all(waiting);
+  return summary;
+};
+
+const tellCustomer = async (attempt, text) => {
+  try {
+    await wa.sendText(attempt.phone, text);
+  } catch (error) {
+    console.error('[checkout] could not tell the customer how their order stands', error.message);
+  }
+};
+
+// Tries of one uncertain order with its own key: 1, 2, 4, 8 minutes apart, then it waits for the hold to end.
+const RETRY_LIMIT = 5;
+const RETRY_FIRST_MS = 60 * 1000;
+
+/**
+ * Settles orders whose outcome is unknown. One pass, driven by a timer (and by tests):
+ * - With MDAWRA_IDEMPOTENT_ORDERS=true the same request goes out again with the same idempotency key, which the
+ *   website then answers with the first order rather than a second one. The customer gets the usual confirmation
+ *   or payment link, or hears that it did not go through.
+ * - Without it (the website today), sending again could make a second order, so nothing is sent. The attempt
+ *   blocks the customer's next order until the team settles it (POST /checkouts/:key/resolve) or its hold ends
+ *   (checkouts.holdMs); then the customer is told and can order again.
+ */
+export const reconcileOnce = async ({ now = Date.now() } = {}) => {
+  for (const waiting of checkouts.uncertain()) {
+    await inTurn(waiting.phone, async () => {
+      const attempt = checkouts.get(waiting.key);
+      if (!attempt || attempt.state !== 'UNCERTAIN') return;
+      const copy = t(attempt.lang);
+      if (config.mdawra.idempotentOrders && attempt.tries < RETRY_LIMIT && now - attempt.lastTriedAt >= RETRY_FIRST_MS * 2 ** (attempt.tries - 1)) {
+        checkouts.markRetried(attempt);
+        let order;
+        try {
+          order = await mdawra.createOrder(attempt.payload, { idempotencyKey: attempt.key });
+          if (!mdawra.isOrder(order)) throw new Error('the website answered without an order');
+        } catch (error) {
+          if (mdawra.orderFailure(error) === 'uncertain') return;
+          checkouts.settle(attempt, 'REJECTED', { reason: String(error.message || '').slice(0, 300) });
+          await tellCustomer(attempt, copy.orderDidNotGoThrough);
+          return;
+        }
+        await tellCustomer(attempt, await completeOrder(attempt, order));
+        return;
+      }
+      if (now - attempt.createdAt > checkouts.holdMs(attempt)) {
+        checkouts.settle(attempt, 'RELEASED', { reason: 'outcome still unknown when the hold ended' });
+        await tellCustomer(attempt, copy.orderStillUnknown);
+      }
+    }).catch((error) => console.error('[checkout] could not settle an uncertain order', error.message));
+  }
+};
+
+/**
+ * The team settles an uncertain order by hand after looking in the dashboard: it is there (`orderId` from the
+ * dashboard) or it is not. Returns the attempt, or null when there is no such uncertain attempt.
+ */
+export const resolveCheckout = (key, { placed, orderId } = {}) => {
+  const waiting = checkouts.get(key);
+  if (!waiting || waiting.state !== 'UNCERTAIN') return Promise.resolve(null);
+  return inTurn(waiting.phone, async () => {
+    const attempt = checkouts.get(key);
+    if (!attempt || attempt.state !== 'UNCERTAIN') return null;
+    if (!placed) {
+      checkouts.settle(attempt, 'RELEASED', { reason: 'settled by the team: not placed' });
+      await tellCustomer(attempt, t(attempt.lang).orderDidNotGoThrough);
+      return attempt;
+    }
+    // Read from the website, so a mistyped id settles nothing.
+    const order = await mdawra.trackOrder(orderId);
+    await tellCustomer(attempt, await completeOrder(attempt, order));
+    return attempt;
+  });
+};
+
+let reconcileTimer = null;
+let reconciling = false;
+const reconcileWorker = { startedAt: null, lastPassAt: null, lastError: null };
+export const startReconciling = () => {
+  if (reconcileTimer || config.kitchen.pollSeconds <= 0) return;
+  reconcileWorker.startedAt = Date.now();
+  reconcileTimer = setInterval(() => {
+    // A pass that is still running is not joined by a second one.
+    if (reconciling) return;
+    reconciling = true;
+    reconcileOnce()
+      .then(() => {
+        reconcileWorker.lastPassAt = Date.now();
+        reconcileWorker.lastError = null;
+      })
+      .catch((error) => {
+        reconcileWorker.lastError = error.message;
+        console.error('[checkout] reconcile error', error.message);
+      })
+      .finally(() => {
+        reconciling = false;
+      });
+  }, config.kitchen.pollSeconds * 1000);
+  reconcileTimer.unref?.();
+};
+export const stopReconciling = () => {
+  clearInterval(reconcileTimer);
+  reconcileTimer = null;
+};
+/** For the readiness check: whether the worker that settles uncertain orders runs, and when it last finished a pass. */
+export const reconcilingState = () => ({ running: Boolean(reconcileTimer), busy: reconciling, ...reconcileWorker });
 
 const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType, location, unsupported, cartOrder, flowReply, pageCart, pageIncomplete = [] }) => {
   const session = sessions.get(phone, waName);
@@ -995,7 +1426,7 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   if (location && Number.isFinite(location.lat) && Number.isFinite(location.lng)) {
     session.location = { lat: location.lat, lng: location.lng };
     // The pin is part of the order: one sent after the summary means the summary is shown again before a yes.
-    session.awaitingConfirmation = false;
+    session.review = null;
     utterance = `[Shared a map location${location.label ? `: ${location.label}` : ''}]`;
   }
 
@@ -1038,7 +1469,7 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
       }
       session.cart = merged;
     }
-    session.awaitingConfirmation = false;
+    session.review = null;
     if (unavailable.length) unavailableNote = copy().someUnavailable;
     // Each line with the options chosen for it, so the agent knows what "extra cheese" already covers.
     const lineText = (l) => {
@@ -1076,6 +1507,17 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
 
   if (!session.lang) session.lang = detectLang(utterance, 'en');
 
+  // A plain yes, typed or spoken, right after the summary places that order: decided here, never by the model.
+  // After anything else was said in between, a yes goes to the agent, which can only bring the summary back.
+  const awaited = shownReview(session);
+  if (awaited && awaited.shownSeq === session.replySeq && !replyId && !picked && !location && session.complaint?.stage !== 'DESCRIBE' && isYes(utterance)) {
+    session.lang = keywordLang(utterance.trim(), session.lang);
+    const reply = await confirmReview(session, await loadOrderStore());
+    sessions.remember(session, 'user', utterance);
+    sessions.remember(session, 'assistant', typeof reply === 'string' ? reply : reply.text);
+    return finish(session, reply, fromVoice);
+  }
+
   const menuReply = await handleMenu(session, { replyId, text: utterance });
   // "Describe the problem" stays open only for the customer's next message. Anything else they do first (open the
   // menu, tap an item, send a cart, say hello) closes it: an order typed afterwards was once logged as a complaint.
@@ -1087,7 +1529,7 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   const itemTap = /^item:(.+)$/.exec(replyId || '');
   if (itemTap) {
     const catalogue = buildCatalogue(await mdawra.getMenu());
-    const entry = catalogue.items.find((c) => c.item.id === itemTap[1]);
+    const entry = entryFor(catalogue, itemTap[1]);
     if (entry) {
       utterance = copy().wantItem(localName(entry.item, session.lang));
       tapPhotos = photosFor([entry.no], catalogue, session.lang);
@@ -1125,8 +1567,9 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
 
 /** Sends a reply: photos first, then the text (with a list or buttons when given), then an optional voice note. */
 const finish = async (session, reply, voice) => {
-  const { text: rawText, buttons, list, photos, productLists, catalogMessage, flow, cta, menuText, locations } = typeof reply === 'string' ? { text: reply } : reply;
+  const { text: rawText, buttons, list, photos, productLists, catalogMessage, flow, cta, menuText, locations, reviewId } = typeof reply === 'string' ? { text: reply } : reply;
   const text = rawText || (list ? t(session.lang).menuPrompt : '');
+  session.replySeq = (session.replySeq || 0) + 1;
   sessions.save(session);
   // One line per reply (kind and menu options, never the text) so what a customer was shown can be checked.
   const kind = catalogMessage
@@ -1210,6 +1653,12 @@ ${cta.url}`);
     // Never an empty message (WhatsApp refuses it, and the customer would get an apology for nothing).
     await wa.sendText(session.phone, text || t(session.lang).menuPrompt);
     if (buttons?.length) await wa.sendButtons(session.phone, t(session.lang).confirmPrompt, buttons);
+  }
+  // The summary reached the customer: from now on its buttons count, and so does a plain yes while it is the last
+  // thing said. A summary that could not be sent is never one a yes can answer.
+  if (reviewId && session.review?.id === reviewId) {
+    session.review.shownSeq = session.replySeq;
+    sessions.save(session);
   }
   for (const location of locations || []) {
     try {

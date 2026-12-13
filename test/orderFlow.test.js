@@ -70,6 +70,7 @@ beforeEach(() => {
     'GET /categories': () => ({ json: menu }),
     'GET /settings': () => ({ json: settings }),
     'GET /pickup-locations': () => ({ json: [] }),
+    'GET /zones': () => ({ json: [] }),
     'POST /chat/completions': (_url, init) => {
       prompts.push(JSON.parse(init.body));
       return { json: { choices: [{ message: { content: JSON.stringify(modelTurns.shift()) } }] } };

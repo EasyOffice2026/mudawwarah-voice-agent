@@ -86,7 +86,8 @@ export const buildOrderFlow = (categories) => {
 
 /** Maps a completed form (field → quantity) onto cart lines; unknown items are reported, not added. */
 export const cartFromFlowReply = (response, categories) => {
-  const byField = new Map(orderable(categories).flatMap((c) => c.items.map((i) => [fieldFor(i.id), i])));
+  // A form made before a copy was hidden may still send the copy's field: it is the dish that is shown now.
+  const byField = new Map(orderable(categories).flatMap((c) => c.items.flatMap((i) => [i.id, ...(i.alsoIds || [])].map((id) => [fieldFor(id), i]))));
   const lines = [];
   const unavailable = [];
   for (const [field, value] of Object.entries(response || {})) {
@@ -98,7 +99,9 @@ export const cartFromFlowReply = (response, categories) => {
       unavailable.push(field);
       continue;
     }
-    if (!lines.some((l) => l.menuItemId === item.id)) lines.push({ menuItemId: item.id, quantity, optionIds: [] });
+    const existing = lines.find((l) => l.menuItemId === item.id);
+    if (existing) existing.quantity = Math.min(20, existing.quantity + quantity);
+    else lines.push({ menuItemId: item.id, quantity, optionIds: [] });
   }
   return { lines, unavailable };
 };

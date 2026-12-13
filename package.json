@@ -14,6 +14,7 @@
     "lint": "node scripts/check-syntax.mjs",
     "catalog:sync": "node scripts/sync-catalog.mjs",
     "flow:sync": "node scripts/sync-order-flow.mjs",
+    "menu:aliases": "node scripts/menu-aliases.mjs",
     "number": "node scripts/whatsapp-number.mjs"
   },
   "dependencies": {

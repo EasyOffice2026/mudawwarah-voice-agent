@@ -26,6 +26,8 @@ const request = async (path, init = {}, timeoutMs = TIMEOUT_MS) => {
   if (!response.ok) {
     const error = new Error(body?.error || body?.message || `Mdawra API ${path} failed with status ${response.status}`);
     error.status = response.status;
+    // Whether the website itself answered (its errors are JSON) or something in front of it did (a gateway page).
+    error.fromWebsite = body !== null;
     throw error;
   }
   // "200" with a page that is not JSON (a host's "starting up" page) is an outage, not an answer.
@@ -37,11 +39,25 @@ const request = async (path, init = {}, timeoutMs = TIMEOUT_MS) => {
   return body;
 };
 
-/** A list endpoint must answer with a list: anything else is treated as an outage, never cached as the menu. */
+/**
+ * A list endpoint must answer with a list: anything else is treated as an outage, never cached as the menu. An
+ * empty list is an answer like any other ("no delivery areas are set up"); it is not the same as no answer.
+ */
 const list = async (path) => {
   const body = await request(path);
   if (!Array.isArray(body)) {
     const error = new Error(`Mdawra API ${path} did not answer with a list`);
+    error.status = 502;
+    throw error;
+  }
+  return body;
+};
+
+/** The settings are one object of named values; a list or a bare value in their place is an outage. */
+const object = async (path) => {
+  const body = await request(path);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    const error = new Error(`Mdawra API ${path} did not answer with settings`);
     error.status = 502;
     throw error;
   }
@@ -62,10 +78,16 @@ const refresh = async (key, loader, hit) => {
     // The website did not answer: the last copy (a few minutes old) keeps customers served. An order placed from
     // it is still checked by the website itself. A 4xx is an answer, not an outage, so it is passed on.
     if (!hit || (error.status && error.status < 500)) throw error;
+    // Only so long, though: prices and areas from a copy older than MENU_STALE_SECONDS are not trusted any more.
+    const age = Date.now() - hit.fetchedAt;
+    if (age > config.mdawra.staleSeconds * 1000) {
+      console.error(`[mdawra] ${key} could not be refreshed and the last copy is ${Math.round(age / 60000)} min old, too old to use: ${error.message}`);
+      throw error;
+    }
     console.error(`[mdawra] ${key} could not be refreshed, using the last copy: ${error.message}`);
     return hit.value;
   }
-  if (asOf === cleared) cache.set(key, { value, expires: Date.now() + config.mdawra.cacheSeconds * 1000 });
+  if (asOf === cleared) cache.set(key, { value, fetchedAt: Date.now(), expires: Date.now() + config.mdawra.cacheSeconds * 1000 });
   return value;
 };
 const cached = (key, loader) => {
@@ -96,17 +118,44 @@ export const clearCache = (key) => {
  */
 export const getMenu = () => cached('menu', async () => withoutCopies(await list('/categories')));
 
-export const getSettings = () => cached('settings', () => request('/settings'));
+export const getSettings = () => cached('settings', () => object('/settings'));
 
 /** Active pickup branches with their weekly hours, as the website's checkout shows them. */
-export const getPickupLocations = () => cached('pickup-locations', () => request('/pickup-locations'));
+export const getPickupLocations = () => cached('pickup-locations', () => list('/pickup-locations'));
 
 /** Delivery zones (area → branch, fee, minimum, ETA, branch open now), as the website's checkout uses them. */
-export const getZones = () => cached('zones', () => request('/zones'));
+export const getZones = () => cached('zones', () => list('/zones'));
 
 /** Promo codes running right now (code, type, value, minimum order), as the website's offer strip shows them. */
-export const getPromotions = () => cached('promotions', () => request('/promotions'));
+export const getPromotions = () => cached('promotions', () => list('/promotions'));
 
-export const createOrder = (payload) => request('/orders', { method: 'POST', body: JSON.stringify(payload) }, ORDER_TIMEOUT_MS);
+/**
+ * Places an order. The idempotency key travels as a header and as `clientReference`, the same on every try of the
+ * same order. The website ignores both today (README, "What the website still needs"), so nothing here relies on
+ * them: see `orderFailure` for what happens when the answer is not clear.
+ */
+export const createOrder = (payload, { idempotencyKey } = {}) =>
+  request(
+    '/orders',
+    { method: 'POST', headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}, body: JSON.stringify(idempotencyKey ? { ...payload, clientReference: idempotencyKey } : payload) },
+    ORDER_TIMEOUT_MS,
+  );
+
+/** An answer to POST /orders that really is an order: an id, a number and a total. */
+export const isOrder = (body) => Boolean(body && typeof body === 'object' && body.id && body.orderNumber && body.total !== null && body.total !== '' && Number.isFinite(Number(body.total)));
+
+/**
+ * What a failed POST /orders means for the order:
+ * - 'rejected': the website said no (4xx): nothing was placed. A 408 is a timeout by another name, so not this.
+ * - 'payment_page_down': the website made the order, could not open its payment page and cancelled it (its own 502).
+ * - 'uncertain': anything else (no answer in time, a dropped connection, a gateway error, a 5xx, an answer that
+ *   is not an order). The order may exist, so it is never simply sent again.
+ */
+export const orderFailure = (error) => {
+  const status = Number(error?.status);
+  if (status === 502 && error.fromWebsite && /payment page could not be opened/i.test(error.message || '')) return 'payment_page_down';
+  if (status >= 400 && status < 500 && status !== 408) return 'rejected';
+  return 'uncertain';
+};
 
 export const trackOrder = (id) => request(`/orders/track/${id}`);
