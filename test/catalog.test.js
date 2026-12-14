@@ -288,7 +288,7 @@ function describe_withCatalogue() {
       assert.deepEqual(sent[0].action.sections[0].product_items.slice(0, 2), [{ product_retailer_id: 'Picks-1' }, { product_retailer_id: 'Picks-2' }]);
       assert.deepEqual(sent.map((m) => m.body.text), [
         'Tap an item to add it to your cart. There is more in the next message, and it all goes in the same cart.',
-        'Add these to the same cart, then press "Place order".',
+        'Add these to the same cart, then send the cart here.',
       ]);
       assert.ok(sent.every((m) => !m.header.text.includes('/')));
 
@@ -338,7 +338,7 @@ function describe_withCatalogue() {
     await handleInbound({ phone: PHONE, text: 'menu' });
     const sent = sentMessages(calls);
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].body.interactive.body.text, 'Browse, tap an item to add it to your cart, then press "Place order".');
+    assert.equal(sent[0].body.interactive.body.text, 'Browse, tap an item to add it to your cart, then send the cart here.');
   });
 
   test('"Place order" from the WhatsApp cart becomes the order: details are collected, reviewed and placed', async () => {
@@ -365,6 +365,43 @@ function describe_withCatalogue() {
       { menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] },
     ]);
     assert.match(sentTexts(calls).at(-1).text, /Order MD-1001 is confirmed\.\n2 × Chicken Shawarma\n4 × Cola/);
+  });
+
+  test('a second WhatsApp cart (drinks after the food) adds to the first one instead of replacing it', async () => {
+    calls = mockFetch({
+      'GET /categories': () => ({ json: liveLike }),
+      'GET /settings': () => ({ json: settings }),
+      'GET /pickup-locations': () => ({ json: [] }),
+      'GET /zones': () => ({ json: [] }),
+      'POST /chat/completions': (_url, init) => {
+        prompts.push(JSON.parse(init.body));
+        return { json: { choices: [{ message: { content: JSON.stringify(modelTurns.shift()) } }] } };
+      },
+      'POST /12345/messages': () => ({ json: { messages: [{ id: 'wamid.1' }] } }),
+    });
+    modelTurns.push(turn('Thanks! Your name, and delivery or pickup?'), turn('Got it, drinks added.'));
+    // WhatsApp empties its cart once it is sent: the second cart holds only the drinks.
+    await handleInbound({ phone: PHONE, cartOrder: [{ retailerId: 'Picks-1', quantity: 2 }, { retailerId: 'Sandwiches-1', quantity: 1 }], text: '' });
+    await handleInbound({ phone: PHONE, cartOrder: [{ retailerId: 'Drinks-1', quantity: 2 }, { retailerId: 'Picks-1', quantity: 1 }], text: '' });
+    assert.deepEqual(sessions.get(PHONE).cart, [
+      { menuItemId: 'Picks-1', quantity: 3, optionIds: [] },
+      { menuItemId: 'Sandwiches-1', quantity: 1, optionIds: [] },
+      { menuItemId: 'Drinks-1', quantity: 2, optionIds: [] },
+    ]);
+    assert.equal(prompts[0].messages.at(-1).content, '[Sent a cart from the WhatsApp catalogue: 2 × Item Picks-1, 1 × Item Sandwiches-1]');
+    assert.equal(
+      prompts[1].messages.at(-1).content,
+      '[Sent a cart from the WhatsApp catalogue: 2 × Item Drinks-1, 1 × Item Picks-1 (added to what was already in the cart, which now holds: 3 × Item Picks-1, 1 × Item Sandwiches-1, 2 × Item Drinks-1)]',
+    );
+    // The agent sees the whole order, so the minimum is checked against all of it.
+    assert.match(prompts[1].messages[0].content, /1\. 3 × Item Picks-1[\s\S]*2\. 1 × Item Sandwiches-1[\s\S]*3\. 2 × Item Drinks-1/);
+
+    // After "empty my cart" (or a placed order) the next WhatsApp cart starts a new order.
+    sessions.get(PHONE).cart = [];
+    modelTurns.push(turn('Thanks!'));
+    await handleInbound({ phone: PHONE, cartOrder: [{ retailerId: 'Drinks-1', quantity: 1 }], text: '' });
+    assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'Drinks-1', quantity: 1, optionIds: [] }]);
+    assert.equal(prompts[2].messages.at(-1).content, '[Sent a cart from the WhatsApp catalogue: 1 × Item Drinks-1]');
   });
 
   test('if WhatsApp rejects the catalogue message, the customer gets the menu in the chat instead', async () => {

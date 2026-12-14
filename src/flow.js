@@ -1738,9 +1738,20 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     const lines = orderableNow.filter((l) => hasRequiredOptions(l, entryOf(l)));
     const needChoiceLines = [...pageIncomplete.filter(entryOf), ...orderableNow.filter((l) => !hasRequiredOptions(l, entryOf(l)))];
     if (!lines.length && !needChoiceLines.length) return finish(session, cartOrder || unavailable.length ? copy().cartUnavailable : copy().nothingPicked, false);
-    // The catalogue cart and the menu page show the whole cart, so they replace it; the Flow form adds to it.
-    if (cartOrder || pageCart) {
+    // The menu page shows the whole cart, so it replaces it. WhatsApp empties its own cart once it is sent, so a
+    // second WhatsApp cart (food first, then drinks from the second menu message) holds only the new items: it adds
+    // to the cart, as the Flow form does. The cart is emptied when an order is placed and on "empty my cart".
+    const hadItems = Boolean(session.cart?.length);
+    if (pageCart) {
       session.cart = lines;
+    } else if (cartOrder) {
+      const merged = (session.cart || []).map((l) => ({ ...l }));
+      for (const line of lines) {
+        const existing = merged.find((l) => l.menuItemId === line.menuItemId && !(l.optionIds || []).length);
+        if (existing) existing.quantity = Math.min(20, existing.quantity + line.quantity);
+        else merged.push(line);
+      }
+      session.cart = merged;
     } else {
       const merged = [...(session.cart || [])];
       for (const line of lines) {
@@ -1761,8 +1772,10 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     const summary = lines.map(lineText).join(', ') || 'nothing yet';
     // Sent without a required choice (an old copy of the page): not in the cart, the agent asks for the choice.
     const needChoice = needChoiceLines.length ? ` [Also wanted, NOT in the cart yet because an option must be chosen first: ${needChoiceLines.map(lineText).join(', ')}. Ask which option they want.]` : '';
+    // Told apart for the agent: a second cart was added to the first, so the reply speaks of the whole order.
+    const added = cartOrder && hadItems ? ` (added to what was already in the cart, which now holds: ${session.cart.filter(entryOf).map(lineText).join(', ')})` : '';
     utterance = cartOrder
-      ? `[Sent a cart from the WhatsApp catalogue: ${summary}]${needChoice}${text ? ` ${text}` : ''}`
+      ? `[Sent a cart from the WhatsApp catalogue: ${summary}${added}]${needChoice}${text ? ` ${text}` : ''}`
       : pageCart
         ? `[Sent a cart from the menu page: ${summary}]${needChoice}`
         : `[Picked in the WhatsApp order form: ${summary}]${needChoice}`;
