@@ -24,6 +24,27 @@ const lastRank = (category, keys) => {
 };
 
 /**
+ * The menu without the categories the restaurant does not sell on WhatsApp (`hiddenSetting`, by id or slug, as
+ * for `arrangeMenu`; the restaurant asked on 2026-12-15 to remove Ice Cream). Their items are left out everywhere,
+ * also where another category (a featured row) lists them, and a category left empty goes too. The website is
+ * not changed.
+ */
+export const hideCategories = (categories, hiddenSetting) => {
+  const keys = keysOf(hiddenSetting);
+  if (!keys.length || !Array.isArray(categories)) return categories;
+  const hidden = categories.filter((category) => lastRank(category, keys) !== -1);
+  if (!hidden.length) return categories;
+  const hiddenItems = new Set(hidden.flatMap((category) => (category.items || []).map((item) => item.id)));
+  return categories
+    .filter((category) => !hidden.includes(category))
+    .map((category) => {
+      const items = (category.items || []).filter((item) => !hiddenItems.has(item.id));
+      return items.length === (category.items || []).length ? category : { ...category, items };
+    })
+    .filter((category) => !category.items || category.items.length);
+};
+
+/**
  * The website's categories in WhatsApp's order: those named in `lastSetting` moved to the end in the order named,
  * all others as the website sent them. The categories and their items are the same objects, only reordered.
  */

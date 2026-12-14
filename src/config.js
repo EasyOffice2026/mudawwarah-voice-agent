@@ -25,6 +25,9 @@ export const config = {
   menuLast:
     process.env.MENU_LAST_CATEGORIES ||
     '080f7eb5-7fc1-4345-a7bd-175655dc861b,drinks,c007cec4-3041-4d19-b47b-77923b715208,ice-cream-modawrah',
+  // Categories not sold on WhatsApp at all, by website category id or slug: Ice Cream Modawrah, as the restaurant
+  // asked. Set to "none" to show every category again. The website keeps selling them.
+  menuHidden: process.env.MENU_HIDDEN_CATEGORIES || 'c007cec4-3041-4d19-b47b-77923b715208,ice-cream-modawrah',
   // A shared pin replaces the street and, where the fee allows it, the block. The house number stays required.
   pinReplacesAddress: process.env.PIN_REPLACES_ADDRESS !== 'false',
   // A server key for Google's Geocoding API: the area and street are then read from a shared pin (src/places.js).

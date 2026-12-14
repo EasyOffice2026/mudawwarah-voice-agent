@@ -192,7 +192,10 @@ test('full order: details collected, order placed via Mdawra API, payment link s
   assert.equal(prompts.length, 4);
   assert.deepEqual(createdOrders[0].items, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
   assert.equal(createdOrders[0].paymentMethod, 'KNET');
-  assert.equal(createdOrders[0].channel, 'WHATSAPP');
+  // Shown as the order's source in the dashboard. No `channel`: a WHATSAPP channel would skip the website's payment step.
+  assert.equal(createdOrders[0].utmSource, 'whatsapp');
+  assert.equal(createdOrders[0].utmMedium, 'bot');
+  assert.equal('channel' in createdOrders[0], false);
   assert.equal(createdOrders[0].address, 'Area Salmiya, Block 4, Street 5, Building 12');
   assert.equal(calls.find((c) => c.url.includes('/orders') && c.method === 'POST').init.headers['X-Tenant'], 'mdawra');
 

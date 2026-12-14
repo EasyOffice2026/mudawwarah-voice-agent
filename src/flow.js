@@ -438,7 +438,11 @@ const placeOrder = async (session, store, review, { terms, orderType, branch, zo
     paymentMethod: mdawraPaymentMethod(session.paymentMethod, settings),
     // The language of the website's payment page.
     lang: session.lang === 'ar' ? 'ar' : 'en',
-    channel: 'WHATSAPP',
+    // Marks the order as the bot's in the dashboard: its order details show "whatsapp / bot" as the order's source.
+    // Never `channel: 'WHATSAPP'`: the website drops that field today, and once it reads it, a WHATSAPP order skips
+    // the online payment step and waits for payment before Foodics. The bot's orders pay through the website.
+    utmSource: 'whatsapp',
+    utmMedium: 'bot',
     // The total the customer agreed to: a website that checks it places nothing at any other price (PRICE_CHANGED).
     expectedTotal: terms.total,
     items: session.cart.map((line) => ({ menuItemId: line.menuItemId, quantity: line.quantity, optionIds: line.optionIds })),
