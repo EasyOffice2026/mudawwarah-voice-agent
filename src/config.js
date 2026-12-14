@@ -65,6 +65,9 @@ export const config = {
     // Token with catalog_management for uploading the menu (defaults to WHATSAPP_TOKEN).
     catalogToken: process.env.WHATSAPP_CATALOG_TOKEN || '',
     catalogSiteUrl: process.env.CATALOG_SITE_URL || '',
+    // A menu over 30 items: "1" sends one "View catalog" button (WhatsApp picks the item order there) instead of
+    // product messages in the website's order.
+    catalogButton: ['1', 'true', 'yes'].includes(String(process.env.WHATSAPP_CATALOG_BUTTON || '').trim().toLowerCase()),
     // Published WhatsApp Flow with the menu as a multi-item order form (npm run flow:sync prints it).
     orderFlowId: process.env.WHATSAPP_ORDER_FLOW_ID || '',
     // "draft" sends an unpublished form, for testing until Meta allows publishing (verified business / real number).

@@ -262,39 +262,83 @@ function describe_withCatalogue() {
     assert.equal(prompts.length, 0);
   });
 
-  test('a menu too long for one product message is one "View catalog" button, never two menus', async () => {
-    calls = mockFetch({
-      'GET /categories': () => ({ json: liveLike }),
-      'POST /12345/messages': () => ({ json: { messages: [{ id: 'wamid.1' }] } }),
-    });
+  /** Runs a test with Drinks and Ice Cream set to come last, as on the live menu. */
+  const withDrinksLast = async (run) => {
+    const before = config.menuLast;
+    config.menuLast = 'drinks,icecream';
+    try {
+      await run();
+    } finally {
+      config.menuLast = before;
+    }
+  };
+
+  test('a menu over 30 items is the menu and then "Drinks & Ice Cream", in the website order, never "1/2" and "2/2"', () =>
+    withDrinksLast(async () => {
+      calls = mockFetch({
+        'GET /categories': () => ({ json: liveLike }),
+        'POST /12345/messages': () => ({ json: { messages: [{ id: 'wamid.1' }] } }),
+      });
+      sessions.get(PHONE).greeted = true;
+      await handleInbound({ phone: PHONE, text: 'menu' });
+      const sent = sentMessages(calls).map((m) => m.body.interactive);
+      assert.deepEqual(sent.map((m) => m.type), ['product_list', 'product_list'], 'no "View catalog" button: WhatsApp picks its own order there');
+      assert.deepEqual(sent.map((m) => m.header.text), ['Modawrah menu', 'Drinks & IceCream']);
+      assert.deepEqual(sent.map((m) => m.action.sections.map((s) => s.title)), [['Picks', 'Sandwiches', 'Boxes', 'Khalia'], ['Drinks', 'IceCream']]);
+      assert.deepEqual(sent[0].action.sections[0].product_items.slice(0, 2), [{ product_retailer_id: 'Picks-1' }, { product_retailer_id: 'Picks-2' }]);
+      assert.deepEqual(sent.map((m) => m.body.text), [
+        'Tap an item to add it to your cart. There is more in the next message, and it all goes in the same cart.',
+        'Add these to the same cart, then press "Place order".',
+      ]);
+      assert.ok(sent.every((m) => !m.header.text.includes('/')));
+
+      sessions.get(PHONE).lang = 'ar';
+      await handleInbound({ phone: PHONE, text: 'منيو' });
+      const ar = sentMessages(calls).slice(-2).map((m) => m.body.interactive);
+      assert.deepEqual(ar.map((m) => m.header.text), ['منيو مدورة', 'ق Drinks و ق IceCream']);
+      assert.match(ar[1].body.text, /نفس السلة/);
+    }));
+
+  test('WHATSAPP_CATALOG_BUTTON=1 brings back the one "View catalog" button; if WhatsApp refuses it, the product messages follow', () =>
+    withDrinksLast(async () => {
+      config.whatsapp.catalogButton = true;
+      try {
+        calls = mockFetch({
+          'GET /categories': () => ({ json: liveLike }),
+          'POST /12345/messages': () => ({ json: { messages: [{ id: 'wamid.1' }] } }),
+        });
+        sessions.get(PHONE).greeted = true;
+        await handleInbound({ phone: PHONE, text: 'menu' });
+        const sent = sentMessages(calls);
+        assert.equal(sent.length, 1);
+        assert.deepEqual(sent[0].body.interactive, {
+          type: 'catalog_message',
+          body: { text: 'Our full menu with photos 👇\nOpen it, add what you like to your cart, then send the cart here.' },
+          action: { name: 'catalog_message', parameters: { thumbnail_product_retailer_id: 'Picks-1' } },
+        });
+
+        calls = mockFetch({
+          'GET /categories': () => ({ json: liveLike }),
+          'POST /12345/messages': (_url, init) =>
+            JSON.parse(init.body).interactive?.type === 'catalog_message'
+              ? { status: 400, json: { error: { message: 'Catalog message not allowed' } } }
+              : { json: { messages: [{ id: 'wamid.1' }] } },
+        });
+        await handleInbound({ phone: PHONE, text: 'menu' });
+        const types = sentMessages(calls).map((m) => m.body.interactive?.type);
+        assert.deepEqual(types, ['catalog_message', 'product_list', 'product_list']);
+        assert.equal(sentMessages(calls).at(-1).body.interactive.header.text, 'Drinks & IceCream');
+      } finally {
+        config.whatsapp.catalogButton = false;
+      }
+    }));
+
+  test('a menu that fits in one product message stays one message with the usual wording', async () => {
     sessions.get(PHONE).greeted = true;
     await handleInbound({ phone: PHONE, text: 'menu' });
     const sent = sentMessages(calls);
-    assert.equal(sent.length, 1, 'one message, not "1/2" and "2/2"');
-    assert.deepEqual(sent[0].body.interactive, {
-      type: 'catalog_message',
-      body: { text: 'Our full menu with photos 👇\nOpen it, add what you like to your cart, then send the cart here.' },
-      action: { name: 'catalog_message', parameters: { thumbnail_product_retailer_id: 'Picks-1' } },
-    });
-
-    sessions.get(PHONE).lang = 'ar';
-    await handleInbound({ phone: PHONE, text: 'منيو' });
-    assert.match(sentMessages(calls).at(-1).body.interactive.body.text, /^المنيو كامل مع الصور/);
-  });
-
-  test('if WhatsApp refuses the "View catalog" button, the menu still arrives as product messages', async () => {
-    calls = mockFetch({
-      'GET /categories': () => ({ json: liveLike }),
-      'POST /12345/messages': (_url, init) =>
-        JSON.parse(init.body).interactive?.type === 'catalog_message'
-          ? { status: 400, json: { error: { message: 'Catalog message not allowed' } } }
-          : { json: { messages: [{ id: 'wamid.1' }] } },
-    });
-    sessions.get(PHONE).greeted = true;
-    await handleInbound({ phone: PHONE, text: 'menu' });
-    const types = sentMessages(calls).map((m) => m.body.interactive?.type);
-    assert.deepEqual(types, ['catalog_message', 'product_list', 'product_list']);
-    assert.equal(sentMessages(calls).at(-1).body.interactive.header.text, 'Modawrah menu (2/2)');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].body.interactive.body.text, 'Browse, tap an item to add it to your cart, then press "Place order".');
   });
 
   test('"Place order" from the WhatsApp cart becomes the order: details are collected, reviewed and placed', async () => {
