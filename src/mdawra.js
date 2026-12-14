@@ -1,6 +1,6 @@
 import { config } from './config.js';
 import { withoutCopies } from './menuCopies.js';
-import { arrangeMenu } from './menuOrder.js';
+import { arrangeMenu, hideCategories } from './menuOrder.js';
 
 /**
  * Client for the Mdawra ordering API — the restaurant website's backend. The
@@ -120,9 +120,11 @@ export const clearCache = (key) => {
  * Visible categories with their available items and customization options. A dish the website lists twice
  * (see menuCopies.js) is in it once, so every WhatsApp menu, the catalogue feed and the agent show it once.
  * Categories come in the website's order with Drinks and Ice Cream moved to the end (menuOrder.js), so every
- * WhatsApp menu lists them the same way.
+ * WhatsApp menu lists them the same way. Categories not sold on WhatsApp (Ice Cream, `MENU_HIDDEN_CATEGORIES`) are
+ * left out, so no menu, feed, agent or WhatsApp cart offers them.
  */
-export const getMenu = () => cached('menu', async () => arrangeMenu(withoutCopies(await list('/categories')), config.menuLast));
+export const getMenu = () =>
+  cached('menu', async () => arrangeMenu(hideCategories(withoutCopies(await list('/categories')), config.menuHidden), config.menuLast));
 
 export const getSettings = () => cached('settings', () => object('/settings'));
 
