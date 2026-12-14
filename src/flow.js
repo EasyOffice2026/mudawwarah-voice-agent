@@ -699,15 +699,19 @@ const catalogueMenu = async (lang, phone) => {
   const copy = t(lang);
   const groups = productListGroups(await mdawra.getMenu(), lang);
   if (!groups.length) return chatMenu(lang);
+  // A menu over 30 items needs more than one product message. Never "1/2" and "2/2": the first is the menu, the
+  // next ones are named after what they hold ("Drinks & Ice Cream Modawrah"), all in the website's order.
+  // WhatsApp keeps one cart per chat, so items from every message go into the same cart.
+  const last = groups.length - 1;
   const productLists = groups.map((sections, index) => ({
     catalogId: config.whatsapp.catalogId,
-    header: groups.length > 1 ? `${copy.catalogHeader} (${index + 1}/${groups.length})` : copy.catalogHeader,
-    body: copy.catalogBody,
+    header: index === 0 ? copy.catalogHeader : sections.map((s) => s.title).join(lang === 'ar' ? ' و ' : ' & '),
+    body: !last ? copy.catalogBody : index === 0 ? copy.catalogFirst : copy.catalogMore,
     sections,
   }));
-  // One menu, never "1/2" and "2/2": a menu too long for one product message (30 items) goes behind a single
-  // "View catalog" button. The product messages stay as the fallback if Meta refuses that button.
-  if (groups.length > 1) return { catalogMessage: { body: copy.catalogWhole, thumbnailId: groups[0][0].productIds[0] }, productLists };
+  // WHATSAPP_CATALOG_BUTTON=1: the whole menu behind one "View catalog" button instead, in the order WhatsApp
+  // chooses (Meta offers no way to set it). The product messages stay as the fallback if Meta refuses that button.
+  if (last && config.whatsapp.catalogButton) return { catalogMessage: { body: copy.catalogWhole, thumbnailId: groups[0][0].productIds[0] }, productLists };
   return { productLists };
 };
 
