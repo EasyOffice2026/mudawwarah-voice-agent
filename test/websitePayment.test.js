@@ -118,14 +118,15 @@ test('online-only restaurant: payment is not asked, cash is never taken, and the
   assert.match(system, /never offer cash or card on delivery/);
 
   const review = sentMessages(calls).filter((m) => m.to === PHONE).at(-1);
-  assert.match(review.text, /Payment: payment link \(KNET or card\)/);
+  assert.match(review.text, /Payment: payment link \(KNET or Apple Pay\)/);
   assert.deepEqual(review.body.interactive.action.buttons.map((b) => b.reply.id), [confirmId(), changeId()]);
   assert.match(confirmId(), /^order:confirm:[0-9a-f]{16}$/);
   assert.equal(createdOrders.length, 0);
 
   await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
   assert.equal(createdOrders.length, 1);
-  assert.equal(createdOrders[0].paymentMethod, 'KNET');
+  // APPLE_PAY opens the website's payment page with every method (Tap src_all), not the KNET-only page.
+  assert.equal(createdOrders[0].paymentMethod, 'APPLE_PAY');
   assert.equal(createdOrders[0].lang, 'en');
 
   const sent = toCustomer().at(-1).text;
@@ -293,4 +294,81 @@ test('the gateway reports to the website, so this service has no payment callbac
   } finally {
     server.close();
   }
+});
+
+test('the method sent to the website opens the payment page with every way to pay where the restaurant takes Apple Pay', async () => {
+  const { websiteMethod, onlineWays } = await import('../src/payment.js');
+  // The live restaurant: KNET and Apple Pay. APPLE_PAY makes the website open Tap's page with all of the
+  // restaurant's methods (src_all); KNET would open the KNET page alone, with no Apple Pay.
+  assert.equal(websiteMethod({ paymentMethods: 'KNET,APPLE_PAY' }), 'APPLE_PAY');
+  assert.deepEqual(onlineWays({ paymentMethods: 'KNET,APPLE_PAY' }), ['KNET', 'APPLE_PAY']);
+  assert.deepEqual(onlineWays({ paymentMethods: 'APPLE_PAY,CARD,KNET,CASH' }), ['KNET', 'CARD', 'APPLE_PAY']);
+  // No Apple Pay: the page opens on one method, and only that one is named.
+  assert.equal(websiteMethod({ paymentMethods: 'KNET,CARD,CASH' }), 'KNET');
+  assert.deepEqual(onlineWays({ paymentMethods: 'KNET,CARD,CASH' }), ['KNET']);
+  assert.equal(websiteMethod({ paymentMethods: 'CARD,CASH' }), 'CARD');
+  assert.deepEqual(onlineWays({ paymentMethods: 'CARD' }), ['CARD']);
+  assert.equal(websiteMethod({}), 'KNET');
+  // A gateway called from here (MyFatoorah, mock) keeps its own page and wording.
+  config.payment.provider = 'mock';
+  try {
+    assert.deepEqual(onlineWays({ paymentMethods: 'KNET,APPLE_PAY' }), ['KNET', 'CARD']);
+  } finally {
+    config.payment.provider = 'website';
+  }
+});
+
+test('Apple Pay: one order at the reviewed total, the link names KNET and Apple Pay, "link" resends it, the kitchen waits for the payment', async () => {
+  await orderUpToReview();
+  const review = sentMessages(calls).filter((m) => m.to === PHONE).at(-1).text;
+  assert.match(review, /Payment: payment link \(KNET or Apple Pay\)/);
+  assert.match(review, /Total: 4\.000 KWD/);
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+  assert.equal(createdOrders[0].paymentMethod, 'APPLE_PAY');
+  assert.equal(createdOrders[0].expectedTotal, 4);
+  const sent = toCustomer().at(-1).text;
+  assert.match(sent, /Pay securely with KNET or Apple Pay here:\n/);
+  assert.ok(sent.includes(PAY_PAGE));
+  assert.equal(toKitchen().length, 0, 'nothing reaches the kitchen before the payment');
+
+  // Asking for the link again sends the same page: no second order, no second charge.
+  modelTurns.push(turn('en', 'Here it is.', { action: 'payment_link' }));
+  await handleInbound({ phone: PHONE, text: 'send me the link again' });
+  assert.equal(createdOrders.length, 1);
+  assert.match(toCustomer().at(-1).text, /Pay securely with KNET or Apple Pay here:\nhttps:\/\/pay\.gateway\.test\/charge\/abc/);
+  // A second tap on the old Confirm button places nothing.
+  await handleInbound({ phone: PHONE, replyId: `order:confirm:${'0'.repeat(16)}`, text: 'Confirm order' });
+  assert.equal(createdOrders.length, 1);
+  assert.equal(toKitchen().length, 0);
+
+  // Paid (whatever way the customer chose on the page): now the kitchen gets it.
+  orderStatus = 'CONFIRMED';
+  await orders.pollOnce();
+  assert.equal(toKitchen().length, 1);
+  assert.match(toKitchen()[0].text, /PAID online/);
+});
+
+test('Arabic: the summary and the payment link name كي نت and Apple Pay', async () => {
+  modelTurns.push(
+    turn('ar', 'تم.', { add: [{ item: 1, quantity: 2, options: ['1a'] }] }),
+    turn('ar', 'مشكورة سارة.', { customer: { name: 'سارة', area: 'Salmiya', block: '4', street: '5', building: '12', notes: null }, action: 'place_order' }),
+  );
+  await handleInbound({ phone: PHONE, text: 'ابي ثنين شاورما دجاج ثوم' });
+  await handleInbound({ phone: PHONE, text: 'سارة، السالمية قطعة 4 شارع 5 منزل 12' });
+  assert.match(sentMessages(calls).filter((m) => m.to === PHONE).at(-1).text, /الدفع: رابط دفع \(كي نت أو Apple Pay\)/);
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'تأكيد الطلب' });
+  assert.equal(createdOrders[0].paymentMethod, 'APPLE_PAY');
+  assert.equal(createdOrders[0].lang, 'ar');
+  assert.match(toCustomer().at(-1).text, /ادفع بأمان عن طريق كي نت أو Apple Pay من هنا:\n/);
+});
+
+test('a restaurant without Apple Pay keeps the KNET page, and the messages do not promise Apple Pay', async () => {
+  settings = { ...settings, paymentMethods: 'KNET' };
+  await orderUpToReview();
+  assert.match(sentMessages(calls).filter((m) => m.to === PHONE).at(-1).text, /Payment: payment link \(KNET\)\n/);
+  await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
+  assert.equal(createdOrders[0].paymentMethod, 'KNET');
+  assert.match(toCustomer().at(-1).text, /Pay securely with KNET here:/);
+  assert.doesNotMatch(toCustomer().at(-1).text, /Apple Pay/);
 });

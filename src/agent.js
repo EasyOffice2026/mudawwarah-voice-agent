@@ -77,7 +77,7 @@ export const RESPONSE_SCHEMA = {
     paymentMethod: {
       type: ['string', 'null'],
       enum: ['CASH', 'CARD', 'ONLINE', null],
-      description: 'CASH = cash on delivery, CARD = card machine on delivery, ONLINE = pay now by KNET/card through a link.',
+      description: 'CASH = cash on delivery, CARD = card machine on delivery, ONLINE = pay now through a link (KNET, card or Apple Pay, as the restaurant offers).',
     },
     pickupBranch: {
       type: ['integer', 'null'],
@@ -229,11 +229,13 @@ export const allowedPaymentMethods = (settings, onlinePayment = false, viaWebsit
   return methods;
 };
 
-const PAYMENT_LABELS = {
-  ONLINE: 'pay now by KNET or card through a secure link',
+// The ways the payment page offers (payment.js `onlineWays`); Apple Pay shows only on an Apple device that can use it.
+const WAY_LABELS = { KNET: 'KNET', CARD: 'card', APPLE_PAY: 'Apple Pay (on iPhone, iPad or Mac)' };
+const paymentLabels = (ways = ['KNET', 'CARD']) => ({
+  ONLINE: `pay now through a secure link by ${ways.map((w) => WAY_LABELS[w] || w).join(' or ')}`,
   CASH: 'cash on delivery',
   CARD: 'card machine on delivery',
-};
+});
 
 /**
  * What still has to be collected before the order can be placed. Pickup needs a branch when the restaurant has
@@ -305,7 +307,7 @@ const promotionLines = (promotions) =>
     })
     .join('\n');
 
-export const systemPrompt = ({ settings, catalogue, session, restaurantName, onlinePayment = false, viaWebsite = false, branches = [], branchStatus = () => ({ open: true }), zones = [], promotions = null, areasNamed = [] }) => {
+export const systemPrompt = ({ settings, catalogue, session, restaurantName, onlinePayment = false, onlineWays = undefined, viaWebsite = false, branches = [], branchStatus = () => ({ open: true }), zones = [], promotions = null, areasNamed = [] }) => {
   const isOpen = settings.isOpen !== 'false';
   const { missing, orderType } = missingForOrder(session, settings, branches, zones);
   const chosenBranch = branches.find((b) => b.id === session.pickupLocationId);
@@ -314,6 +316,7 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
     ? `\nDELIVERY AREAS (we deliver ONLY to these; each area is served by one branch; areas are separated by ";" and written English / Arabic)\n${zoneLines(zones, settings)}\n- Put the area in "customer.area" using its English name from this list. If the customer's area is not listed, say kindly that we do not deliver there yet and offer pickup from a branch instead; still add the items they asked for to the cart, so they do not have to repeat them. If the area's branch is CLOSED, say when it opens; do not offer another branch for delivery. The fee and minimum of the customer's area apply, not the restaurant-wide ones. When the customer gives their area, the system states that area's delivery fee and minimum right after your reply, so do not state them yourself in that reply.\n- Action "delivery_areas" when they ask which areas we deliver to or for the list of areas: the system sends the whole list, so never name a few areas as examples and never say you are sending the list without this action. A question about ONE area you answer yourself from the list.\n${areasNamed.length ? `- The customer's latest message has the area name ${areasNamed.map((z) => `"${z.nameEn}"`).join(' and ')}, which is in the list above: if they ask whether we deliver there, or give it as their area, the answer is YES.\n` : ''}`
     : '';
   const payments = allowedPaymentMethods(settings, onlinePayment, viaWebsite);
+  const PAYMENT_LABELS = paymentLabels(onlineWays);
   const paymentRule = !payments.length
     ? 'Payment: none can be taken on WhatsApp right now. Say so kindly, do not take the order, and suggest ordering on the website.'
     : payments.length === 1 && payments[0] === 'ONLINE'
@@ -377,7 +380,7 @@ COMPLETING THE ORDER
 - "browse_menu" whenever the conversation is about choosing food: they ask for the menu or "منيو", what you have, what to eat, for a suggestion or what is popular, for a kind of food ("I want chicken", "عندكم برقر؟", sweets, drinks, breakfast) or for prices, and they have not named an exact item to add yet. Give ONE short suggestion that fits (e.g. "Try our chicken shawarma, here is the menu"); never ask whether they want to see the menu, it is already on its way. The system opens the menu inside WhatsApp, where they pick items and quantities. When they name an exact item, add it instead.
 - "branch_location" when they ask where a branch is, for its location, map, Google pin or directions. Put that branch's number in "locationBranch" (null if they did not say which). The system sends the location itself, so your reply is one short lead-in; never write an address, link or coordinates yourself.
 - Never say you are sending something (a location, a photo, a link, a file, a menu) unless one of these actions sends it.
-- "payment_link" when they ask for the payment link, to pay online or by KNET/card, or just say "link"/"رابط". The system sends a link for the exact order amount; never write a link or an amount yourself.
+- "payment_link" when they ask for the payment link, to pay online or by KNET/card/Apple Pay, or just say "link"/"رابط". The system sends a link for the exact order amount; never write a link or an amount yourself.
 - "complaint" when they complain or report a problem (late, wrong or missing item, cold food, rude driver…). Put their description in "complaint"; if they have not said what went wrong yet, leave it null and the system asks. Be apologetic and brief; the system gives them a reference number.
 - With any of these actions (show_menu, browse_menu, branch_location, delivery_areas, payment_link, complaint, order_status, show_cart, human) the system adds its own message right after your reply. So your reply is ONE short lead-in that fits it, e.g. "حاضر، تفضل" / "Sure, here you go" or a one-line apology. Never ask for an order number (the system finds their latest order), never ask them to describe a complaint they already described, and never say you will handle something yourself that the system passes to the team.
 - "[Sent a cart from the WhatsApp catalogue: …]", "[Sent a cart from the menu page: …]" or "[Picked in the WhatsApp order form: …]" means the customer chose items and quantities on a WhatsApp screen and sent them. Those items are ALREADY in CURRENT CART: never put them in "add". Thank them in one short sentence, then ask for what is still missing; if nothing is missing, set "place_order".

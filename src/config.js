@@ -20,6 +20,11 @@ export const config = {
   branchLocations: process.env.BRANCH_LOCATIONS || '',
   // Menu items that are a second listing of another item: "copyId=dishId", "|" between them (see menuCopies.js).
   menuAliases: process.env.MENU_ALIASES || '',
+  // Categories shown last on every WhatsApp menu, in this order, by website category id or slug (see menuOrder.js).
+  // The rest keep the website's order. Set to "none" to keep the website's order exactly.
+  menuLast:
+    process.env.MENU_LAST_CATEGORIES ||
+    '080f7eb5-7fc1-4345-a7bd-175655dc861b,drinks,c007cec4-3041-4d19-b47b-77923b715208,ice-cream-modawrah',
   // A shared pin replaces the street and, where the fee allows it, the block. The house number stays required.
   pinReplacesAddress: process.env.PIN_REPLACES_ADDRESS !== 'false',
   // A server key for Google's Geocoding API: the area and street are then read from a shared pin (src/places.js).
