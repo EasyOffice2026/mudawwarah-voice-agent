@@ -14,6 +14,29 @@ import { config } from './config.js';
 /** True when the restaurant's website takes the payment (see above). */
 export const viaWebsite = () => config.payment.provider === 'website';
 
+const takes = (settings) => String(settings?.paymentMethods || '').split(',').map((m) => m.trim().toUpperCase());
+
+/**
+ * The payment method a WhatsApp "pay online" order is sent to the website with. Mdawra has no ONLINE value, and
+ * the method decides which Tap page the website opens (its payment/tap.js, `sourceFor`): KNET opens the KNET page
+ * only, CARD the card form only, APPLE_PAY Tap's page with every method the restaurant's Tap account has (KNET,
+ * cards, and Apple Pay on an Apple device that can use it). The customer has not picked a method yet, so where
+ * the restaurant takes Apple Pay that full page is asked for; else KNET, else CARD. The website refuses a method
+ * the restaurant does not take, and once paid it records how the customer really paid.
+ */
+export const websiteMethod = (settings) => ['APPLE_PAY', 'KNET', 'CARD'].find((m) => takes(settings).includes(m)) || 'KNET';
+
+/**
+ * The ways to pay that the customer's payment page offers for sure, as KNET / CARD / APPLE_PAY, for the messages
+ * that name them. Through the website: the restaurant's own online methods on the full page, else the one method
+ * that page is opened on. Apple Pay shows only on an Apple device that can use it; on any other the rest remain.
+ */
+export const onlineWays = (settings) => {
+  if (!viaWebsite()) return ['KNET', 'CARD'];
+  const method = websiteMethod(settings);
+  return method === 'APPLE_PAY' ? ['KNET', 'CARD', 'APPLE_PAY'].filter((m) => takes(settings).includes(m)) : [method];
+};
+
 const myfatoorahRequest = async (path, body) => {
   const { apiKey, baseUrl } = config.payment.myfatoorah;
   const response = await fetch(`${baseUrl}${path}`, {

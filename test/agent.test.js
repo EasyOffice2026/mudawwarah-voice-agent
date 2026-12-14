@@ -95,7 +95,7 @@ test('system prompt carries the catalogue, the draft and the payment options', (
   const session = blank('1');
   session.customer.name = 'Ali';
   const prompt = systemPrompt({ settings, catalogue, session, restaurantName: 'Mudawwarah', onlinePayment: true });
-  assert.match(prompt, /ONLINE \(pay now by KNET or card/);
+  assert.match(prompt, /ONLINE \(pay now through a secure link by KNET or card/);
   assert.match(prompt, /name: Ali/);
   assert.match(prompt, /\[2\] Cola/);
   assert.match(prompt, /Minimum order: 2\.000 KWD/);

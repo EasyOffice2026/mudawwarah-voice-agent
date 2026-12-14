@@ -520,7 +520,7 @@ test('asking for cash under the order summary does not place the order: the summ
     // Told once: a plain yes to that summary places it. The model is not asked.
     await handleInbound({ phone: PHONE, text: 'ok yes' });
     assert.equal(createdOrders.length, 1);
-    assert.equal(createdOrders[0].paymentMethod, 'KNET');
+    assert.equal(createdOrders[0].paymentMethod, 'APPLE_PAY');
   } finally {
     Object.assign(settings, { paymentMethods: before.methods, onlinePayment: before.online });
     if (before.online === undefined) delete settings.onlinePayment;
@@ -543,10 +543,10 @@ test('asking to pay cash where the restaurant only takes KNET: the review says c
     });
     modelTurns.push(turn('en', 'Sure.', { paymentMethod: 'CASH', action: 'place_order' }));
     await handleInbound({ phone: PHONE, text: "that's all, cash please" });
-    assert.match(sentMessages(calls).at(-1).text, /Payment: payment link \(KNET or card\) \(cash is not available\)/);
-    // The order itself goes to the website as KNET.
+    assert.match(sentMessages(calls).at(-1).text, /Payment: payment link \(KNET or Apple Pay\) \(cash is not available\)/);
+    // The order goes to the website as APPLE_PAY, which opens its payment page with every method (KNET included).
     await handleInbound({ phone: PHONE, replyId: confirmId(), text: 'Confirm order' });
-    assert.equal(createdOrders[0].paymentMethod, 'KNET');
+    assert.equal(createdOrders[0].paymentMethod, 'APPLE_PAY');
   } finally {
     Object.assign(settings, { paymentMethods: before.methods, onlinePayment: before.online });
     if (before.online === undefined) delete settings.onlinePayment;

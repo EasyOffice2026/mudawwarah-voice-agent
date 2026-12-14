@@ -1,15 +1,24 @@
 import { money, addressLine } from './agent.js';
 
+// The ways a payment page offers (payment.js `onlineWays`), as "KNET or Apple Pay". Apple Pay keeps its own name.
+const WAY_NAMES = { en: { KNET: 'KNET', CARD: 'card', APPLE_PAY: 'Apple Pay' }, ar: { KNET: 'كي نت', CARD: 'بطاقة', APPLE_PAY: 'Apple Pay' } };
+const DEFAULT_WAYS = ['KNET', 'CARD'];
+export const waysText = (lang, ways) => {
+  const names = (ways?.length ? ways : DEFAULT_WAYS).map((w) => WAY_NAMES[lang === 'ar' ? 'ar' : 'en'][w] || w);
+  const or = lang === 'ar' ? ' أو ' : ' or ';
+  return names.length > 1 ? `${names.slice(0, -1).join(lang === 'ar' ? '، ' : ', ')}${or}${names.at(-1)}` : names[0];
+};
 const PAYMENT = {
-  en: { ONLINE: 'payment link (KNET or card)', CASH: 'cash on delivery', CARD: 'card on delivery' },
-  ar: { ONLINE: 'رابط دفع (كي نت أو بطاقة)', CASH: 'كاش عند الاستلام', CARD: 'بطاقة عند الاستلام' },
+  en: { ONLINE: (ways) => `payment link (${waysText('en', ways)})`, CASH: 'cash on delivery', CARD: 'card on delivery' },
+  ar: { ONLINE: (ways) => `رابط دفع (${waysText('ar', ways)})`, CASH: 'كاش عند الاستلام', CARD: 'بطاقة عند الاستلام' },
 };
 // A pickup order is paid at the branch, not "on delivery".
 const PICKUP_PAYMENT = { en: { CASH: 'cash at pickup', CARD: 'card at pickup' }, ar: {} };
 // The way the customer asked to pay when the restaurant does not take it, named in the review so the switch is not silent.
 const REFUSED = { en: { CASH: 'cash', CARD: 'card on delivery', ONLINE: 'online payment' }, ar: { CASH: 'الكاش', CARD: 'البطاقة عند الاستلام', ONLINE: 'الدفع أونلاين' } };
-const paymentLine = (lang, paymentMethod, orderType, refused) => {
-  const label = (orderType === 'PICKUP' && PICKUP_PAYMENT[lang][paymentMethod]) || PAYMENT[lang][paymentMethod] || paymentMethod;
+const paymentLine = (lang, paymentMethod, orderType, refused, ways) => {
+  const named = PAYMENT[lang][paymentMethod];
+  const label = (orderType === 'PICKUP' && PICKUP_PAYMENT[lang][paymentMethod]) || (typeof named === 'function' ? named(ways) : named) || paymentMethod;
   const note = refused && refused !== paymentMethod && REFUSED[lang][refused];
   if (lang === 'ar') return `الدفع: ${label}${note ? ` (${note} غير متوفر حالياً)` : ''}`;
   return `Payment: ${label}${note ? ` (${note} is not available)` : ''}`;
@@ -58,7 +67,7 @@ const chargeLines = (lang, pricing) => [pricing.serviceCharge > 0 ? WORDS[lang].
 // be told that someone will get back to them here. `contact` is the restaurant's phone from its website settings.
 const dictionary = {
   en: {
-    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, paymentRefused, hasPin, branch }) =>
+    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, onlineWays, paymentRefused, hasPin, branch }) =>
       [
         'Please check your order:',
         cart,
@@ -70,7 +79,7 @@ const dictionary = {
           : `${feeLine('en', promo, pricing)}\nDeliver to: ${addressLine(c, 'en')}${hasPin ? (c.block && c.building ? ' (map pin received)' : ' (the driver follows your map pin)') : ''}`,
         ...chargeLines('en', pricing),
         c.notes ? WORDS.en.notes(c.notes) : null,
-        paymentLine('en', paymentMethod, orderType, paymentRefused),
+        paymentLine('en', paymentMethod, orderType, paymentRefused, onlineWays),
         WORDS.en.total(pricing.total),
         '',
         'Tap "Confirm order" or reply "yes" — or tell me what to change.',
@@ -107,8 +116,8 @@ const dictionary = {
       `Delivery to ${area}: ${fee === null ? 'the fee depends on your block, so I will show it once I have your block' : `fee ${money(fee)}`}${min > 0 ? `, minimum order ${money(min)}` : ''}.`,
     orderPlaced: (number, total, items) =>
       `Order ${number} is confirmed.${items ? `\n${items}` : ''}\nTotal: ${money(total)}. The kitchen has it and I will keep you posted here.`,
-    payNow: (number, total, link, items) =>
-      `Order ${number} is reserved — total ${money(total)}.${items ? `\n${items}` : ''}\nPay securely with KNET or card here:\n${link}\n\nThe kitchen starts as soon as the payment goes through.`,
+    payNow: (number, total, link, items, ways) =>
+      `Order ${number} is reserved — total ${money(total)}.${items ? `\n${items}` : ''}\nPay securely with ${waysText('en', ways)} here:\n${link}\n\nThe kitchen starts as soon as the payment goes through.`,
     welcome: 'Welcome to Modawrah! 👋 You can order by text or voice note. What would you like to do?',
     menuPrompt: 'How can I help you?',
     menuButton: 'Main menu',
@@ -117,7 +126,7 @@ const dictionary = {
       { id: 'menu:browse', title: 'Browse the menu', description: 'Categories, items and prices' },
       { id: 'menu:pickup', title: 'Pickup branches', description: 'Order ahead and collect from a branch' },
       { id: 'menu:track', title: 'Track my order', description: 'Status of your latest order' },
-      { id: 'menu:pay', title: 'Payment link', description: 'Pay your order by KNET or card' },
+      { id: 'menu:pay', title: 'Payment link', description: 'Pay for your order online' },
       { id: 'menu:complaint', title: 'Complaint / support', description: 'Report a problem to our team' },
       { id: 'menu:team', title: 'Talk to our team', description: 'Chat with a staff member' },
     ],
@@ -256,7 +265,7 @@ const dictionary = {
     kitchenFeedback: (n, rating, comment) => `Feedback for order ${n}: ${rating}/5${comment ? ` — "${comment}"` : ''}`,
   },
   ar: {
-    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, paymentRefused, hasPin, branch }) =>
+    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, onlineWays, paymentRefused, hasPin, branch }) =>
       [
         'راجع طلبك لو سمحت:',
         cart,
@@ -268,7 +277,7 @@ const dictionary = {
           : `${feeLine('ar', promo, pricing)}\nالتوصيل إلى: ${addressLine(c, 'ar')}${hasPin ? (c.block && c.building ? ' (وصلني الموقع على الخريطة)' : ' (السايق يمشي على موقعك بالخريطة)') : ''}`,
         ...chargeLines('ar', pricing),
         c.notes ? WORDS.ar.notes(c.notes) : null,
-        paymentLine('ar', paymentMethod, orderType, paymentRefused),
+        paymentLine('ar', paymentMethod, orderType, paymentRefused, onlineWays),
         WORDS.ar.total(pricing.total),
         '',
         'اضغط "تأكيد الطلب" أو رد "إي"، أو قول لي شنو تبي تغيّر.',
@@ -303,8 +312,8 @@ const dictionary = {
       `التوصيل إلى ${area}: ${fee === null ? 'رسوم التوصيل على حسب القطعة، أبينها لك أول ما تعطيني القطعة' : `رسوم التوصيل ${money(fee)}`}${min > 0 ? `، والحد الأدنى للطلب ${money(min)}` : ''}.`,
     orderPlaced: (number, total, items) =>
       `تم تأكيد الطلب ${number}.${items ? `\n${items}` : ''}\nالمجموع: ${money(total)}. المطبخ استلم الطلب وبخبرك هنا بكل جديد.`,
-    payNow: (number, total, link, items) =>
-      `تم حفظ الطلب ${number} — المجموع ${money(total)}.${items ? `\n${items}` : ''}\nادفع بأمان بالكي نت أو البطاقة من هنا:\n${link}\n\nيبدأ المطبخ فور استلام الدفع.`,
+    payNow: (number, total, link, items, ways) =>
+      `تم حفظ الطلب ${number} — المجموع ${money(total)}.${items ? `\n${items}` : ''}\nادفع بأمان عن طريق ${waysText('ar', ways)} من هنا:\n${link}\n\nيبدأ المطبخ فور استلام الدفع.`,
     welcome: 'هلا والله ومرحبا فيك في مدورة! 👋 تقدر تطلب بالكتابة أو برسالة صوتية. شنو تحب تسوي؟',
     menuPrompt: 'شلون أقدر أخدمك؟',
     menuButton: 'القائمة',
@@ -313,7 +322,7 @@ const dictionary = {
       { id: 'menu:browse', title: 'تصفح المنيو', description: 'الأقسام والأصناف والأسعار' },
       { id: 'menu:pickup', title: 'فروع الاستلام', description: 'اطلب مسبقاً واستلم من أقرب فرع' },
       { id: 'menu:track', title: 'تتبع طلبي', description: 'حالة آخر طلب لك' },
-      { id: 'menu:pay', title: 'رابط الدفع', description: 'ادفع طلبك بالكي نت أو البطاقة' },
+      { id: 'menu:pay', title: 'رابط الدفع', description: 'ادفع طلبك أونلاين' },
       { id: 'menu:complaint', title: 'شكوى / مساعدة', description: 'بلّغ فريقنا عن أي مشكلة' },
       { id: 'menu:team', title: 'كلّم فريقنا', description: 'تواصل مع أحد الموظفين' },
     ],

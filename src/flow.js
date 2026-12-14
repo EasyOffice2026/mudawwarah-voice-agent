@@ -83,16 +83,11 @@ const addressFromPin = async (session) => {
   return told.length ? ` [Looked up from the pin: ${told.join(', ')}]` : '';
 };
 
-/**
- * Mdawra's payment enum has no ONLINE value. A payment link in Kuwait is KNET, unless the restaurant has KNET
- * switched off: then its first online method, because the website refuses a method the restaurant does not take.
- */
-const ONLINE_METHODS = ['KNET', 'CARD', 'APPLE_PAY'];
+/** Mdawra's payment enum has no ONLINE value: a payment link goes as the method that opens the right page (payment.js). */
 const mdawraPaymentMethod = (method, settings = {}) => {
   if (method !== 'ONLINE') return method || 'CASH';
   if (!payment.viaWebsite()) return 'KNET';
-  const configured = String(settings.paymentMethods || '').split(',').map((m) => m.trim().toUpperCase());
-  return ONLINE_METHODS.find((m) => configured.includes(m)) || 'KNET';
+  return payment.websiteMethod(settings);
 };
 
 /** The ways to pay this restaurant offers on WhatsApp right now. */
@@ -356,6 +351,7 @@ export const reviewOrder = (session, settings, catalogue, branches = [], zones =
     pricing,
     promo: promotion ? { code: promotion.code } : null,
     paymentMethod: session.paymentMethod,
+    onlineWays: payment.onlineWays(settings),
     paymentRefused: session.paymentRefused || null,
     hasPin: Boolean(session.location),
     branch: branch ? { name: branchName(branch, session.lang), prep: branch.prepMinutes || 15 } : null,
@@ -458,6 +454,8 @@ const placeOrder = async (session, store, review, { terms, orderType, branch, zo
       location: session.location || null,
       pickupBranch: branch ? branchName(branch, session.lang) : null,
       contact: String(settings.contactPhone || '').trim() || null,
+      // The ways to pay its payment page offers, named in the message with the link.
+      onlineWays: payment.onlineWays(settings),
     },
   });
   if (!attempt) return t(session.lang).cannotCheckNow;
@@ -570,7 +568,7 @@ const completeOrder = async (attempt, received) => {
     } else if (url) {
       // It waits on the website's payment page, unseen by the kitchen, until it is paid.
       orders.track({ order, phone, lang, paymentMethod: 'ONLINE', paymentUrl: url, pickupBranch, paidThroughWebsite: true, kitchenText });
-      reply = copy.payNow(order.orderNumber, total, url, items);
+      reply = copy.payNow(order.orderNumber, total, url, items, context.onlineWays);
     } else {
       // No payment page and no proof of payment: not confirmed, and the kitchen's notice is held back.
       console.error(`[flow] order ${order.orderNumber}: online payment chosen, but the website sent no payment page`);
@@ -815,7 +813,7 @@ const paymentLinkReply = async (session) => {
     if (!payment.isOnlinePaymentEnabled(settings)) return paymentChoices(settings).length ? copy.onlinePaymentOff : copy.noPaymentNow;
     const waiting = orders.forPhone(session.phone).find((o) => o.paymentMethod === 'ONLINE' && !o.paid && !['DELIVERED', 'CANCELLED'].includes(o.status));
     // An order whose payment page never arrived has no link to send again: the customer is told so, not given cash.
-    if (waiting) return waiting.paymentUrl ? copy.payNow(waiting.orderNumber, waiting.total, waiting.paymentUrl) : copy.payLinkMissing(waiting.orderNumber, contactText(settings.contactPhone, session.lang));
+    if (waiting) return waiting.paymentUrl ? copy.payNow(waiting.orderNumber, waiting.total, waiting.paymentUrl, null, payment.onlineWays(settings)) : copy.payLinkMissing(waiting.orderNumber, contactText(settings.contactPhone, session.lang));
   }
   if (!payment.viaWebsite() && !payment.isOnlinePaymentEnabled()) return copy.onlinePaymentOff;
   const entry = payment.viaWebsite()
@@ -962,7 +960,7 @@ export const runAgent = async (session, text) => {
   const recent = session.history.slice(-4);
   sessions.remember(session, 'user', text);
   const areasNamed = zonesNamedIn(text, zones);
-  const system = systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, viaWebsite, branches, branchStatus, zones, promotions: config.promoCodes ? promotions : null, areasNamed });
+  const system = systemPrompt({ settings, catalogue, session, restaurantName: settings.restaurantNameEn || settings.restaurantName || RESTAURANT_NAME, onlinePayment, onlineWays: payment.onlineWays(settings), viaWebsite, branches, branchStatus, zones, promotions: config.promoCodes ? promotions : null, areasNamed });
   const ask = (extra = []) =>
     openai.completeJson({ system, messages: [...session.history.map((h) => ({ role: h.role, content: h.content })), ...extra], schema: RESPONSE_SCHEMA, schemaName: 'sales_turn' });
   let result;
