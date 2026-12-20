@@ -1818,6 +1818,20 @@ test('what counts as "maybe placed": a 5xx, a gateway page, an answer that is no
   assert.equal(createdOrders.length, 1);
 });
 
+test('a refusal from the website reaches an Arabic customer in Arabic, with the Arabic dish and branch names', async () => {
+  branches = [JAHRA, ARDIYA];
+  Object.assign(sessions.get(PHONE), deliverySession('Salmiya'), { lang: 'ar' });
+  await openReview('ar');
+  const restore = onOrderPost(() => Promise.resolve(new Response(JSON.stringify({ error: 'Chicken Shawarma is sold out at our Al Ardiya branch right now' }), { status: 409 })));
+  try {
+    await quietly(() => handleInbound({ phone: PHONE, replyId: confirmId(), text: 'تأكيد الطلب' }));
+  } finally {
+    restore();
+  }
+  assert.equal(sentTexts(calls).at(-1).text, 'شاورما دجاج خلص في فرع العارضية الحين. احذفه من الطلب أو اختر شي ثاني.');
+  assert.equal(createdOrders.length, 0);
+});
+
 test('with an idempotent website, an uncertain order is sent again with the same key and the customer gets the confirmation', async () => {
   config.mdawra.idempotentOrders = true;
   Object.assign(sessions.get(PHONE), deliverySession('Salmiya'));
