@@ -19,6 +19,7 @@ import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js'
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
 import { branchPin, branchMapUrl } from './branchLocations.js';
 import { quote, findPromotion, deliveryFeeFor, hasBlockFees, blockKey } from './pricing.js';
+import { localRejection } from './rejections.js';
 import {
   RESPONSE_SCHEMA,
   money,
@@ -503,7 +504,7 @@ const orderNotPlaced = async (session, store, attempt, error) => {
   if (kind === 'payment_page_down') return reviewReply(session, `${copy.paymentPageDown}\n\n${reviewOrder(session, settings, catalogue, branches, zones, promotions)}`);
   // 409: something the menu here did not know yet (sold out, branch closed). The next message reads it fresh.
   if (error.status === 409) mdawra.clearCache();
-  return error.status === 409 || error.status === 422 ? error.message : copy.orderFailed;
+  return error.status === 409 || error.status === 422 ? localRejection(error.message, session.lang, store) : copy.orderFailed;
 };
 
 /**
