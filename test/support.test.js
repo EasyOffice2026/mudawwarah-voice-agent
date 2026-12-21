@@ -95,15 +95,17 @@ test('a chat is copied in words staff can read: the customer, the bot, a tap, "t
       ['OUTBOUND', 'MESSAGE', 'Hello! What would you like?'],
       ['INBOUND', 'MESSAGE', '[Tapped: Talk to our team]'],
       ['INBOUND', 'HANDOFF', 'Asked to talk to the team: Tapped "Talk to our team"'],
-      ['OUTBOUND', 'MESSAGE', 'To talk to our team, please call the restaurant on +965 22008080. They will help you right away.'],
+      // With the inbox on, staff answer in this chat: no phone number to call.
+      ['OUTBOUND', 'MESSAGE', "I've passed your chat to our team, someone will reply here in this chat."],
     ],
   );
   assert.ok(entries.every((e) => e.phone === PHONE));
   assert.equal(entries[0].name, 'Ali');
   assert.equal(entries[0].waMessageId, 'wamid.in1');
   assert.match(entries[1].waMessageId, /^wamid\.out/);
-  // The team was alerted on its own number, and that alert is not part of the customer's conversation.
+  // The team was alerted on its own number, told where to answer, and that alert is not part of the customer's conversation.
   assert.equal(sentTo(KITCHEN).length, 1);
+  assert.match(sentTo(KITCHEN)[0].text.body, /Reply in the dashboard Inbox\./);
   assert.ok(!entries.some((e) => e.phone === KITCHEN));
   assert.deepEqual(support.queued(), []);
 });

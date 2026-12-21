@@ -20,6 +20,7 @@ import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
 import { branchPin, branchMapUrl } from './branchLocations.js';
 import { quote, findPromotion, deliveryFeeFor, hasBlockFees, blockKey } from './pricing.js';
 import { localRejection } from './rejections.js';
+import { teamBackText } from './teamHours.js';
 import {
   RESPONSE_SCHEMA,
   money,
@@ -38,6 +39,8 @@ import {
   unaskedAdds,
   cartLine,
   withoutTotals,
+  withoutStaffPromises,
+  withoutOrderClaims,
   deniesDelivery,
   addressLine,
 } from './agent.js';
@@ -198,20 +201,21 @@ const priceOrder = (session, settings, catalogue, zone, orderType, promotions = 
 };
 
 /**
- * The restaurant's phone as the customer is given it. When it is the very number this chat is on (a landline that
- * also carries the WhatsApp account), tapping it in WhatsApp would call the bot, so it says a normal call is meant.
+ * The restaurant's phone as the customer is given it, or null. Never the very number this chat is on: the website's
+ * contact phone is the WhatsApp number itself, and a call to it reaches nobody (the client's review, 2026-12-21), so
+ * the customer is not told to call it, as a normal call or otherwise. Every text has its own words for no phone.
  */
-const contactText = (phone, lang) => {
+const contactText = (phone) => {
   const number = String(phone || '').trim();
-  if (!number) return null;
-  return wa.isOwnNumber(number) ? `${number} (${t(lang).phoneCallOnly})` : number;
+  if (!number || wa.isOwnNumber(number)) return null;
+  return number;
 };
 
 /** The restaurant's own phone number (from its website settings) and whether a team number gets alerts here. */
 const teamContact = async (lang) => {
   let contact = null;
   try {
-    contact = contactText((await mdawra.getSettings()).contactPhone, lang);
+    contact = contactText((await mdawra.getSettings()).contactPhone);
   } catch {
     contact = null;
   }
@@ -236,7 +240,7 @@ const areaButtons = (session) => [
 const orderBlocker = (session, settings, catalogue, branches = [], zones = []) => {
   const copy = t(session.lang);
   // One order at a time: while the outcome of an earlier one is unknown, no other is put together for sending.
-  if (checkouts.openFor(session.phone)) return copy.orderPendingCheck(contactText(settings.contactPhone, session.lang));
+  if (checkouts.openFor(session.phone)) return copy.orderPendingCheck(contactText(settings.contactPhone));
   if (settings.isOpen === 'false' || (settings.deliveryEnabled === 'false' && settings.pickupEnabled !== 'true')) return copy.closed(settings.workingHours);
   if (!paymentChoices(settings).length) return copy.noPaymentNow;
   settlePaymentMethod(session, settings);
@@ -488,7 +492,7 @@ const orderNotPlaced = async (session, store, attempt, error) => {
     // It may have gone through. Nothing more is sent for this customer until that is known (reconcileOnce).
     checkouts.markUncertain(attempt, error.message);
     await orders.notifyKitchen(t('en').kitchenUncertain(attempt.payload.customerName, attempt.phone, attempt.terms.total));
-    return copy.orderUnsure(contactText(settings.contactPhone, session.lang));
+    return copy.orderUnsure(contactText(settings.contactPhone));
   }
   checkouts.settle(attempt, 'REJECTED', { reason: String(error.message || '').slice(0, 300) });
   if (kind === 'price_changed') return priceChanged(session, attempt, error);
@@ -526,7 +530,7 @@ const priceChanged = async (session, attempt, error) => {
   session.review = null;
   console.error(`[flow] the website priced an order at ${theirs} and this service at ${ours}: not shown again`);
   await orders.notifyKitchen(t('en').kitchenPriceDisagree(attempt.phone, attempt.terms.total, Number.isFinite(theirs) ? theirs : null));
-  return copy.priceNotConfirmed(contactText(fresh.settings.contactPhone, session.lang));
+  return copy.priceNotConfirmed(contactText(fresh.settings.contactPhone));
 };
 
 /**
@@ -547,10 +551,12 @@ const completeOrder = async (attempt, received) => {
   const session = sessions.get(phone);
   session.lastOrderId = order.id;
   session.lastOrderNumber = order.orderNumber;
+  // How it is paid, for "where is my order" once the order is no longer tracked (orderStatus).
+  session.lastOrderPayment = terms.paymentMethod;
   const items = orderItemsText(order, lang);
   const kitchenText = orders.orderSummaryForKitchen(order, context.customer || {}, context.location);
   const pickupBranch = context.pickupBranch || null;
-  const contact = contactText(context.contact, lang);
+  const contact = contactText(context.contact);
   if (mismatch) {
     // Mdawra already created the order. Leave it for staff to review before asking for payment or preparation.
     console.error(`[flow] order ${order.orderNumber}: the website's total ${total} differs from the summary's ${terms.total}`);
@@ -608,18 +614,48 @@ const orderItemsText = (order, lang) =>
     })
     .join('\n');
 
+/**
+ * Whether an order that the website shows as PENDING is in fact waiting for its online payment. Paid through the
+ * website, an online order stays PENDING, unseen by the kitchen, until the payment arrives (then it is CONFIRMED),
+ * so there PENDING + online means not paid. How the order is paid comes from what this service tracked; without that
+ * (no longer tracked, or forgotten in a restart) from the session's note of it; without either, from the restaurant's
+ * settings: where nothing can be paid on delivery, every order is paid online. With another payment provider only
+ * the tracked order can tell, since a paid order also waits at PENDING for the kitchen there.
+ */
+const awaitsPayment = (status, entry, session, orderId, settings) => {
+  if (status !== 'PENDING') return false;
+  if (entry) return entry.paymentMethod === 'ONLINE' && !entry.paid;
+  if (!payment.viaWebsite()) return false;
+  const noted = orderId === session.lastOrderId ? session.lastOrderPayment : null;
+  if (noted) return noted === 'ONLINE';
+  const choices = paymentChoices(settings);
+  return choices.length > 0 && choices.every((m) => m === 'ONLINE');
+};
+
+/**
+ * "Where is my order": always read from the website at this moment (mdawra.trackOrder), never from memory or from
+ * the model. An online order that is not paid reads "waiting for payment" with its link, never "waiting for the
+ * kitchen" or "confirmed".
+ */
 const orderStatus = async (session) => {
   const copy = t(session.lang);
   const orderId = session.lastOrderId || orders.forPhone(session.phone)[0]?.id;
   const none = async () => copy.noOrders((await teamContact(session.lang)).contact);
   if (!orderId) return none();
+  let order;
   try {
-    const order = await mdawra.trackOrder(orderId);
-    return copy.lastOrderStatus(order.orderNumber, order.status);
+    order = await mdawra.trackOrder(orderId);
   } catch (error) {
     // Only "no such order" means there is none; a website that did not answer is said as that.
     return error.status === 404 ? none() : copy.statusUnavailable;
   }
+  const entry = orders.get(order.id || orderId);
+  const settings = await mdawra.getSettings().catch(() => ({}));
+  if (awaitsPayment(order.status, entry, session, orderId, settings)) {
+    const total = Number(entry?.total ?? order.total);
+    return copy.awaitingPayment(order.orderNumber, Number.isFinite(total) ? total : null, usableUrl(entry?.paymentUrl), payment.onlineWays(settings));
+  }
+  return copy.lastOrderStatus(order.orderNumber, order.status);
 };
 
 /** Every delivery area, under the branch that serves it, in the customer's language. */
@@ -822,7 +858,7 @@ const paymentLinkReply = async (session) => {
     if (!payment.isOnlinePaymentEnabled(settings)) return paymentChoices(settings).length ? copy.onlinePaymentOff : copy.noPaymentNow;
     const waiting = orders.forPhone(session.phone).find((o) => o.paymentMethod === 'ONLINE' && !o.paid && !['DELIVERED', 'CANCELLED'].includes(o.status));
     // An order whose payment page never arrived has no link to send again: the customer is told so, not given cash.
-    if (waiting) return waiting.paymentUrl ? copy.payNow(waiting.orderNumber, waiting.total, waiting.paymentUrl, null, payment.onlineWays(settings)) : copy.payLinkMissing(waiting.orderNumber, contactText(settings.contactPhone, session.lang));
+    if (waiting) return waiting.paymentUrl ? copy.payNow(waiting.orderNumber, waiting.total, waiting.paymentUrl, null, payment.onlineWays(settings)) : copy.payLinkMissing(waiting.orderNumber, contactText(settings.contactPhone));
   }
   if (!payment.viaWebsite() && !payment.isOnlinePaymentEnabled()) return copy.onlinePaymentOff;
   const entry = payment.viaWebsite()
@@ -862,11 +898,12 @@ const paymentLinkReply = async (session) => {
  * Alerts the team number and says how that went, so the customer is told what really happened: 'sent' (WhatsApp
  * took the alert), 'failed' (it refused it for now; it is tried again, but nothing is promised) or 'none' (no team
  * number is set). An alert that was taken and later turns out not to have been delivered gets the customer a
- * correction with the restaurant's phone.
+ * correction with the restaurant's phone. `correct: false` leaves that correction out, where the customer was not
+ * promised anything that rests on the alert.
  */
-const alertTeam = async (session, text, kind) => {
+const alertTeam = async (session, text, kind, { correct = true } = {}) => {
   const { contact } = await teamContact(session.lang);
-  const correction = { to: session.phone, message: { type: 'text', text: t(session.lang).teamUnreachable(contact) } };
+  const correction = correct ? { to: session.phone, message: { type: 'text', text: t(session.lang).teamUnreachable(contact) } } : null;
   const { outcome } = await orders.notifyKitchen(text, { kind, fallback: correction });
   return { contact, outcome };
 };
@@ -880,16 +917,48 @@ const pinLeaves = (session, missing) => {
   return t(session.lang).pinNeeds(missing.includes('area'), missing.includes('building'));
 };
 
+// A request for a person stays open this long (or until staff answer from the inbox): asking again within it is
+// answered "the team already knows", not as a new request.
+const HANDOFF_OPEN_MS = 24 * 3600 * 1000;
+// A customer who keeps asking reminds the team at most this often.
+const HANDOFF_REMIND_MS = 10 * 60 * 1000;
+
 /**
- * "Talk to our team": the customer is asked to call the restaurant (the restaurant's choice), and nothing is promised
- * in this chat. Where a team number is set the team still hears of it; a failed alert changes nothing for the
- * customer, who already has the number to call.
+ * "Talk to our team" (the menu row, or the model's "human" action). Always in fixed words, never the model's. It is
+ * recorded in the dashboard's inbox and the team number is alerted (KITCHEN_WHATSAPP_NUMBER). Then:
+ * - With the inbox on, staff answer in this chat (POST /support/reply; the bot then keeps quiet for
+ *   SUPPORT_HOLD_MINUTES): "I've passed your chat to our team, someone will reply here in this chat."
+ * - Without it, the restaurant's phone, unless that is this WhatsApp number (a call to it reaches nobody); with
+ *   neither, only whether the team was told.
+ * Outside the team's hours (TEAM_HOURS) the customer is told when it is back. Asking again while the team already
+ * knows gets a different line ("already told, coming") and at most one reminder to the team every 10 minutes.
  */
 const handoffReply = async (session, text) => {
+  const copy = t(session.lang);
+  const now = Date.now();
+  const inChat = support.isEnabled();
+  const back = teamBackText(session.lang, new Date(now));
+  const name = session.customer?.name || session.waName;
+  if (session.handoff && now - session.handoff.at < HANDOFF_OPEN_MS) {
+    support.record({ phone: session.phone, name, kind: 'HANDOFF', body: `Asked again to talk to the team: ${text}` });
+    let contact;
+    if (now - (session.handoff.remindedAt || session.handoff.at) >= HANDOFF_REMIND_MS) {
+      session.handoff.remindedAt = now;
+      ({ contact } = await alertTeam(session, t('en').kitchenHumanAgain(session.phone, inChat), 'handoff', { correct: false }));
+    } else {
+      ({ contact } = await teamContact(session.lang));
+    }
+    return copy.handoffAgain(back, inChat, contact);
+  }
+  support.record({ phone: session.phone, name, kind: 'HANDOFF', body: `Asked to talk to the team: ${text}` });
   const { contact } = await teamContact(session.lang);
-  support.record({ phone: session.phone, name: session.customer?.name || session.waName, kind: 'HANDOFF', body: `Asked to talk to the team: ${text}` });
-  await orders.notifyKitchen(t('en').kitchenHuman(session.phone, text), { kind: 'handoff' });
-  return t(session.lang).callUs(contact);
+  // Only "I've passed your request" rests on the alert alone, so only that is corrected if the alert is given up on.
+  const { outcome } = await alertTeam(session, t('en').kitchenHuman(session.phone, text, inChat), 'handoff', { correct: !inChat && !contact });
+  // "Already told" is said next time only when it is true: the inbox has the chat, or the team number got the alert.
+  session.handoff = inChat || outcome === 'sent' ? { at: now, remindedAt: now } : null;
+  if (inChat) return copy.handoffInChat(back);
+  if (contact) return copy.callUs(contact, back);
+  return copy.handoffNoChannel(outcome === 'sent', back);
 };
 
 /** Logs the complaint, alerts the team and gives the customer a reference. */
@@ -1099,10 +1168,15 @@ export const runAgent = async (session, text) => {
       : pinLeaves(session, missing);
   }
 
-  // The model does not do sums for the customer: a sentence of its reply that states a subtotal or total is left
-  // out, and the cart with its real subtotal follows from the system whenever the cart changed.
-  const said = withoutTotals(result.reply);
-  const lead = said.text || (session.cart.length ? '' : result.reply);
+  // The model does not speak for the staff or for the order system: a sentence promising a call or a reply from the
+  // team, or stating where an order is or whether it is paid, is left out. "Talk to our team" and the live order
+  // status say those, from what really happened.
+  const unpromised = withoutStaffPromises(result.reply);
+  const unclaimed = withoutOrderClaims(unpromised.text);
+  // Nor does it do sums for the customer: a sentence of its reply that states a subtotal or total is left out, and
+  // the cart with its real subtotal follows from the system whenever the cart changed.
+  const said = withoutTotals(unclaimed.text);
+  const lead = said.text || (session.cart.length ? '' : unclaimed.text);
   const cartNote = session.cart.length && (cartChanged || said.removed) ? cartLine(session.cart, catalogue, session.lang) : null;
   // Quote delivery when the area or its pricing block becomes known or changes.
   let areaNote = null;
@@ -1242,6 +1316,15 @@ export const runAgent = async (session, text) => {
     default:
       break;
   }
+  // The model said where an order is in plain talk, without asking the live system: the live answer takes the place
+  // of its whole line, whose framing ("Great news!") rested on that claim. (With an action the system speaks for
+  // itself, and a summary or confirmation must not get an old order's status.)
+  if (unclaimed.removed && action === 'none' && (session.lastOrderId || orders.forPhone(session.phone).length)) {
+    if (parts[0] === lead) parts[0] = null;
+    parts.push(await orderStatus(session));
+  }
+  // Nothing left to say once a promise for the staff was taken out: a plain question, never an empty message.
+  if (!parts.some(Boolean) && (unpromised.removed || unclaimed.removed)) parts.push(t(session.lang).menuPrompt);
   // The area question, once, with its Yes / No buttons when nothing else in the reply has buttons.
   const asked = session.areaCheck ? t(session.lang).areaCheck(areaCheckName(session)) : null;
   if (asked && parts.filter((p) => p === asked).length > 1) parts.splice(parts.lastIndexOf(asked), 1);
@@ -1486,6 +1569,8 @@ export const staffReply = ({ phone, text, author }) =>
     if (!waMessageId) throw new Error('WhatsApp did not acknowledge the staff reply');
     const session = sessions.get(phone);
     session.staffUntil = Date.now() + config.support.holdMinutes * 60_000;
+    // Staff answered: a later "talk to our team" is a new request, not "the team already knows".
+    session.handoff = null;
     // The bot reads it when it answers again, so it does not contradict what staff said.
     sessions.remember(session, 'assistant', `[Staff, ${author}]: ${text}`);
     sessions.save(session);
@@ -1518,7 +1603,7 @@ export const recover = async ({ now = Date.now() } = {}) => {
   const summary = { ordersToCheck: 0, replayed: 0, askedAgain: 0 };
   for (const attempt of checkouts.interrupted()) {
     summary.ordersToCheck += 1;
-    await tellCustomer(attempt, t(attempt.lang).orderUnsure(contactText(attempt.context?.contact, attempt.lang)));
+    await tellCustomer(attempt, t(attempt.lang).orderUnsure(contactText(attempt.context?.contact)));
     await orders.notifyKitchen(t('en').kitchenUncertain(attempt.payload.customerName, attempt.phone, attempt.terms.total), { kind: 'check-needed' });
     checkouts.noticed(attempt);
   }

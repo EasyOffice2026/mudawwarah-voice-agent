@@ -56,6 +56,11 @@ export const blank = (phone, waName) => ({
   handled: null,
   lastOrderId: null,
   lastOrderNumber: null,
+  // How the last order is paid (CASH, CARD, ONLINE), for "where is my order" once it is no longer tracked.
+  lastOrderPayment: null,
+  // The customer asked for a person and the team was told: { at, remindedAt } (flow.js, handoffReply). Cleared when
+  // staff answer from the inbox.
+  handoff: null,
   history: [],
   updatedAt: Date.now(),
 });
@@ -69,6 +74,9 @@ const renewed = (existing, waName) => ({
   customer: { ...existing.customer, notes: null },
   lastOrderId: existing.lastOrderId,
   lastOrderNumber: existing.lastOrderNumber,
+  lastOrderPayment: existing.lastOrderPayment ?? null,
+  // A request for a person outlives a quiet spell (the team may be away all night).
+  handoff: existing.handoff ?? null,
 });
 
 export const get = (phone, waName) => {

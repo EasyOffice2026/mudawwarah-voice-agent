@@ -1106,19 +1106,20 @@ test('notes are shown in the summary, reach the kitchen, and belong to that orde
   assert.equal(customer.street, '10');
 });
 
-test('"talk to our team" always asks the customer to call; a complaint without a team number gives the restaurant phone', async () => {
+test('without the inbox, "talk to our team" gives the restaurant phone (another number) and, asked again, says the team knows; a complaint without a team number gives the phone', async () => {
   const team = config.kitchen.whatsappNumber;
   settings.contactPhone = '+965 22008080';
   try {
     Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
-    // With a team number the team hears of it, but the customer is asked to call all the same.
+    // With a team number the team hears of it, and the customer has a number to call (not this WhatsApp number).
     await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
     assert.equal(sentTexts(calls).at(-1).text, 'To talk to our team, please call the restaurant on +965 22008080. They will help you right away.');
     assert.match(sentTexts(calls).find((m) => m.to === KITCHEN).text, /asked for a person/);
 
+    // Asked again: not the same text, and the team, told a moment ago, is not alerted a second time.
     config.kitchen.whatsappNumber = '';
     await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
-    assert.equal(sentTexts(calls).at(-1).text, 'To talk to our team, please call the restaurant on +965 22008080. They will help you right away.');
+    assert.equal(sentTexts(calls).at(-1).text, 'Our team has already been told and is coming to help you. For a faster answer you can call us on +965 22008080.');
     await handleInbound({ phone: PHONE, replyId: 'menu:complaint', text: 'Complaint / support' });
     await handleInbound({ phone: PHONE, text: 'my order came cold' });
     assert.equal(sentTexts(calls).at(-1).text, `Your complaint is logged as ${orders.listComplaints()[0].ref}. For a quick answer, please call us on +965 22008080.`);
@@ -1561,28 +1562,29 @@ test('a typed keyword is answered in its own language; a single Latin word keeps
   assert.equal(prompts.length, 0);
 });
 
-test('when the restaurant phone is the number the bot answers on, the customer is told a normal call is meant', async () => {
-  const team = config.kitchen.whatsappNumber;
-  settings.contactPhone = '+965 22008080';
-  config.kitchen.whatsappNumber = '';
+test('when the restaurant phone is the number the bot answers on, the customer is never told to call it', async () => {
+  settings.contactPhone = '+965 2200 1234';
   try {
-    wa.noteOwnNumber('+965 2200 8080');
+    wa.noteOwnNumber('+965 22001234');
     Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en' });
+    // Without the inbox only the team alert is left: the customer hears that, and no number.
     await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
-    assert.equal(sentTexts(calls).at(-1).text, 'To talk to our team, please call the restaurant on +965 22008080 (a normal phone call, not WhatsApp). They will help you right away.');
+    assert.equal(sentTexts(calls).at(-1).text, "I've passed your request to our team.");
+    assert.match(sentTexts(calls).find((m) => m.to === KITCHEN).text, /asked for a person/);
     await handleInbound({ phone: PHONE, replyId: 'menu:track', text: 'Track my order' });
-    assert.equal(sentTexts(calls).at(-1).text, 'I cannot find a recent order from this number. If you ordered earlier, please call us on +965 22008080 (a normal phone call, not WhatsApp) to check on it.');
+    assert.equal(sentTexts(calls).at(-1).text, 'I cannot find a recent order from this number. If you ordered earlier, please check with the restaurant.');
     sessions.get(PHONE).lang = 'ar';
     await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'كلّم فريقنا' });
-    assert.match(sentTexts(calls).at(-1).text, /\+965 22008080 \(اتصال عادي، مو واتساب\)/);
+    assert.equal(sentTexts(calls).at(-1).text, 'فريقنا وصله طلبك وجايين يساعدونك.');
+    assert.ok(sentTexts(calls).filter((m) => m.to === PHONE).every((m) => !/2200\s?1234/.test(m.text)), 'the bot\'s own number is never given');
     // Another number is given as it is.
     wa.noteOwnNumber('+1 555 000 0000');
     sessions.get(PHONE).lang = 'en';
+    sessions.get(PHONE).handoff = null;
     await handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' });
-    assert.equal(sentTexts(calls).at(-1).text, 'To talk to our team, please call the restaurant on +965 22008080. They will help you right away.');
+    assert.equal(sentTexts(calls).at(-1).text, 'To talk to our team, please call the restaurant on +965 2200 1234. They will help you right away.');
   } finally {
     wa.noteOwnNumber('+1 555 000 0000');
-    config.kitchen.whatsappNumber = team;
     delete settings.contactPhone;
   }
 });
