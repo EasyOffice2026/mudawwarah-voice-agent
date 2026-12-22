@@ -58,6 +58,11 @@ export const blank = (phone, waName) => ({
   lastOrderNumber: null,
   // How the last order is paid (CASH, CARD, ONLINE), for "where is my order" once it is no longer tracked.
   lastOrderPayment: null,
+  // What the last order held and where it went, for "Order again" (flow.js, orderAgainReply): its lines with menu
+  // ids and options, the order type, the branch or the address and pin. Saved when the order is placed.
+  lastOrder: null,
+  // "Order again" asked whether to use last time's address or branch: { orderId, askedSeq } (flow.js).
+  again: null,
   // The customer asked for a person and the team was told: { at, remindedAt } (flow.js, handoffReply). Cleared when
   // staff answer from the inbox.
   handoff: null,
@@ -75,6 +80,7 @@ const renewed = (existing, waName) => ({
   lastOrderId: existing.lastOrderId,
   lastOrderNumber: existing.lastOrderNumber,
   lastOrderPayment: existing.lastOrderPayment ?? null,
+  lastOrder: existing.lastOrder ?? null,
   // A request for a person outlives a quiet spell (the team may be away all night).
   handoff: existing.handoff ?? null,
 });
@@ -138,6 +144,7 @@ export const resetOrder = (session) => {
   session.location = null;
   session.review = null;
   session.areaCheck = null;
+  session.again = null;
   return save(session);
 };
 

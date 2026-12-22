@@ -465,6 +465,9 @@ const placeOrder = async (session, store, review, { terms, orderType, branch, zo
       contact: String(settings.contactPhone || '').trim() || null,
       // The ways to pay its payment page offers, named in the message with the link.
       onlineWays: payment.onlineWays(settings),
+      // The lines with the names they have today, for "Order again" (repeatable): an item that later leaves the menu
+      // can still be named to the customer.
+      lines: store.catalogue ? orderLines(session.cart, store.catalogue) : null,
     },
   });
   if (!attempt) return t(session.lang).cannotCheckNow;
@@ -553,6 +556,8 @@ const completeOrder = async (attempt, received) => {
   session.lastOrderNumber = order.orderNumber;
   // How it is paid, for "where is my order" once the order is no longer tracked (orderStatus).
   session.lastOrderPayment = terms.paymentMethod;
+  // What it held and where it went, for "Order again". Nothing about it is used without the customer's yes.
+  session.lastOrder = repeatable(attempt, order);
   const items = orderItemsText(order, lang);
   const kitchenText = orders.orderSummaryForKitchen(order, context.customer || {}, context.location);
   const pickupBranch = context.pickupBranch || null;
@@ -602,6 +607,46 @@ const completeOrder = async (attempt, received) => {
   }
   sessions.resetOrder(session);
   return reply;
+};
+
+/** A cart's lines with their menu ids, options and the names they have on the menu now (en and ar). */
+const orderLines = (cart, catalogue) =>
+  (cart || []).map((line) => {
+    const entry = entryFor(catalogue, line.menuItemId);
+    const options = (line.optionIds || []).map((id) => entry?.options.find((o) => o.id === id)).filter(Boolean);
+    return {
+      menuItemId: line.menuItemId,
+      quantity: line.quantity,
+      optionIds: [...(line.optionIds || [])],
+      nameEn: entry?.item.nameEn || null,
+      nameAr: entry?.item.nameAr || null,
+      options: options.map((o) => ({ id: o.id, nameEn: o.nameEn, nameAr: o.nameAr || null })),
+    };
+  });
+
+/**
+ * What "Order again" keeps of a placed order: its lines and where it went (order type, branch, address, pin). Taken
+ * from the checkout attempt, so an order the team settles later (reconcileOnce, resolveCheckout) is kept the same
+ * way. An attempt from before the lines were saved with it has only the English names of its summary.
+ */
+const repeatable = (attempt, order) => {
+  const { terms = {}, payload = {}, context = {} } = attempt;
+  const lines = context.lines?.length
+    ? context.lines
+    : (payload.items || []).map((item) => {
+        const summary = (terms.items || []).find((i) => i.id === item.menuItemId) || {};
+        return { menuItemId: item.menuItemId, quantity: item.quantity, optionIds: [...(item.optionIds || [])], nameEn: summary.name || null, nameAr: null, options: [] };
+      });
+  return {
+    id: order.id,
+    orderNumber: order.orderNumber,
+    placedAt: Date.now(),
+    lines,
+    orderType: terms.orderType || null,
+    branchId: terms.branchId || null,
+    address: terms.address || null,
+    pin: terms.pin || null,
+  };
 };
 
 /** The order's lines as the kitchen recorded them, so the customer sees exactly what was ordered. */
@@ -677,10 +722,15 @@ const orderableCategories = (categories) =>
 
 const localName = (o, lang) => (lang === 'ar' && o.nameAr ? o.nameAr : o.nameEn);
 
-/** The main menu: greeting or prompt plus a tappable list of what the bot can do. */
-const mainMenu = (lang, intro) => {
+/**
+ * The main menu: greeting or prompt plus a tappable list of what the bot can do. "Order again" is a row of it only
+ * for a customer with a last order that can be repeated (`lastOrder`).
+ */
+const mainMenu = (lang, intro, session = null) => {
   const copy = t(lang);
-  return { text: intro || copy.menuPrompt, list: { button: copy.menuButton, sections: [{ title: copy.menuTitle, rows: copy.menuRows }] } };
+  const last = session?.lastOrder;
+  const rows = last?.lines?.length ? [copy.menuRows[0], copy.againRow(last.orderNumber), ...copy.menuRows.slice(1)] : copy.menuRows;
+  return { text: intro || copy.menuPrompt, list: { button: copy.menuButton, sections: [{ title: copy.menuTitle, rows }] } };
 };
 
 /** The catalogue's first level: one row per category (WhatsApp shows at most 10 rows). */
@@ -971,11 +1021,171 @@ const logComplaint = async (session, text) => {
   return outcome === 'failed' ? `${copy.complaintLogged(record.ref, null, false)} ${copy.teamUnreachable(contact)}` : copy.complaintLogged(record.ref, contact, outcome === 'sent');
 };
 
+/** A line for the customer followed by the menu (the same menu "menu" sends), the line coming first. */
+const withMenu = async (session, line) => {
+  sessions.remember(session, 'assistant', line);
+  const menu = await catalogueMenu(session.lang, session.phone);
+  if (menu.menuText?.length) return { ...menu, menuText: [`${line}\n\n${menu.menuText[0]}`, ...menu.menuText.slice(1)] };
+  return { ...menu, text: menu.text ? `${line}\n\n${menu.text}` : line };
+};
+
+/**
+ * The last order's lines against today's menu: today's prices (the cart holds ids, the price is read when it is
+ * shown), and only what can still be ordered. An item sold out or no longer on the menu (left the menu, or in a
+ * category not sold on WhatsApp) is left out and named; an option the item no longer has is taken off and named;
+ * an item whose required choice is gone is left out, since a new choice is the customer's to make.
+ */
+const rebuildCart = (last, categories, catalogue, lang) => {
+  const nameOf = (o) => (lang === 'ar' && o?.nameAr) || o?.nameEn || '';
+  const listed = (categories || []).flatMap((c) => c.items || []);
+  const out = { cart: [], soldOut: [], gone: [], needChoice: [], optionsGone: [] };
+  for (const line of last.lines || []) {
+    const entry = entryFor(catalogue, line.menuItemId);
+    if (!entry) {
+      // Still on the menu but not orderable now (sold out, switched off): it is named as sold out.
+      const onMenu = listed.find((i) => i.id === line.menuItemId || (i.alsoIds || []).includes(line.menuItemId));
+      (onMenu ? out.soldOut : out.gone).push(nameOf(onMenu) || nameOf(line) || line.menuItemId);
+      continue;
+    }
+    const name = nameOf(entry.item);
+    const optionIds = (line.optionIds || []).filter((id) => entry.options.some((o) => o.id === id));
+    if (!hasRequiredOptions({ optionIds }, entry)) {
+      out.needChoice.push(name);
+      continue;
+    }
+    const lost = (line.optionIds || []).filter((id) => !optionIds.includes(id));
+    if (lost.length) {
+      const names = lost.map((id) => nameOf((line.options || []).find((o) => o.id === id))).filter(Boolean);
+      out.optionsGone.push([name, names.length ? names : [lang === 'ar' ? 'إضافة' : 'an option']]);
+    }
+    out.cart.push({ menuItemId: entry.item.id, quantity: Math.min(20, Math.max(1, Math.round(Number(line.quantity)) || 1)), optionIds });
+  }
+  out.cart = mergeLines(out.cart);
+  return out;
+};
+
+/**
+ * Last time's branch or address, offered for the customer's yes with buttons: never put into the order without it.
+ * Null when there is nothing to offer (the order type or the branch is no longer offered, no address was kept).
+ */
+const againQuestion = (session, last, { settings, branches, zones }) => {
+  const copy = t(session.lang);
+  const pickupOn = settings.pickupEnabled === 'true' && branches.length > 0;
+  const deliveryOn = settings.deliveryEnabled !== 'false';
+  const same = `again:same:${last.id}`;
+  if (last.orderType === 'PICKUP' && pickupOn) {
+    const branch = branches.find((b) => b.id === last.branchId);
+    if (!branch) return null;
+    return {
+      text: copy.againSameBranch(branchName(branch, session.lang)),
+      buttons: [
+        { id: same, title: copy.againSameBranchButton },
+        ...(branches.length > 1 ? [{ id: 'again:pickup', title: copy.againOtherBranchButton }] : []),
+        ...(deliveryOn ? [{ id: 'again:delivery', title: copy.againDeliveryButton }] : []),
+      ],
+    };
+  }
+  if (last.orderType === 'DELIVERY' && deliveryOn && last.address?.area) {
+    const zone = zones.length ? matchZone(last.address.area, zones) : null;
+    const address = addressLine({ ...last.address, area: zone ? zoneName(zone, session.lang) : last.address.area }, session.lang);
+    return {
+      text: copy.againSameAddress(address, Boolean(last.pin)),
+      buttons: [
+        { id: same, title: copy.againSameAddressButton },
+        { id: 'again:delivery', title: copy.againOtherAddressButton },
+        ...(pickupOn ? [{ id: 'again:pickup', title: copy.againPickupButton }] : []),
+      ],
+    };
+  }
+  return null;
+};
+
+/**
+ * "Order again" (the main menu row, "same as last time", or the model's "order_again" action). The last order is
+ * the one this service placed for this number and kept with the session (`lastOrder`): the website has no way to
+ * give the bot a customer's orders by phone, and its tracking answer holds item names only, no menu ids or options.
+ * The cart is rebuilt from today's menu and prices; nothing is placed here. Last time's address or branch is asked
+ * about first, then the normal summary follows with its Confirm / Change buttons and the current total.
+ */
+const orderAgainReply = async (session) => {
+  const copy = t(session.lang);
+  const last = session.lastOrder;
+  session.again = null;
+  if (!last?.lines?.length) return withMenu(session, copy.noPastOrder(session.lastOrderNumber || null));
+  const store = await loadOrderStore();
+  const { settings, catalogue, branches, zones, promotions, categories } = store;
+  const rebuilt = rebuildCart(last, categories, catalogue, session.lang);
+  if (!rebuilt.cart.length) return withMenu(session, copy.againNothingLeft(last.orderNumber, [...rebuilt.soldOut, ...rebuilt.gone, ...rebuilt.needChoice]));
+  // A new order from the last one's items. Nothing of an order being put together carries over (a code, a way to
+  // pay, notes), and the address or branch kept from last time is asked about, never used without a word.
+  Object.assign(session, { cart: rebuilt.cart, review: null, changing: false, promoCode: null, paymentMethod: null, paymentRefused: null, areaCheck: null, orderType: null, pickupLocationId: null, location: null, complaint: null });
+  session.customer = { ...session.customer, area: null, block: null, street: null, building: null, notes: null };
+  const notes = [
+    rebuilt.soldOut.length ? copy.againSoldOut(rebuilt.soldOut) : null,
+    rebuilt.gone.length ? copy.againGone(rebuilt.gone) : null,
+    rebuilt.needChoice.length ? copy.againNeedChoice(rebuilt.needChoice) : null,
+    rebuilt.optionsGone.length ? copy.againOptionsGone(rebuilt.optionsGone) : null,
+  ].filter(Boolean);
+  const cart = describeCart(session.cart, catalogue, session.lang);
+  const question = againQuestion(session, last, store);
+  let reply;
+  if (question) {
+    // `askedSeq`: the reply this question goes out as (finish counts it), so a plain yes counts only right after it.
+    session.again = { orderId: last.id, askedSeq: (session.replySeq || 0) + 1 };
+    reply = { text: [copy.againIntro(last.orderNumber), cart, ...notes, question.text].join('\n\n'), buttons: question.buttons };
+  } else {
+    // Nothing to offer from last time: the summary, or what it still needs (delivery or pickup, the address).
+    const summary = reviewOrder(session, settings, catalogue, branches, zones, promotions);
+    reply = reviewReply(session, [copy.againIntro(last.orderNumber), session.review ? null : cart, ...notes, summary].filter(Boolean).join('\n\n'));
+  }
+  sessions.remember(session, 'assistant', reply.text);
+  return reply;
+};
+
+/**
+ * The answer to "same address / branch as last time?": `same` puts last time's address and pin, or branch, into the
+ * order and shows the summary; `delivery` asks for a new address; `pickup` lists the branches. A button from an
+ * earlier question, or one tapped when there is no order being put together, uses nothing from last time.
+ */
+const againChoice = async (session, what, orderId = null) => {
+  const last = session.lastOrder;
+  const open = session.again;
+  session.again = null;
+  if (!session.cart?.length || !last) return mainMenu(session.lang, null, session);
+  if (what === 'pickup') return branchesMenu(session.lang);
+  const { settings, catalogue, branches, zones, promotions } = await loadOrderStore();
+  session.review = null;
+  if (what === 'same' && open && open.orderId === orderId && last.id === orderId) {
+    if (last.orderType === 'PICKUP') {
+      session.orderType = 'PICKUP';
+      session.pickupLocationId = last.branchId;
+    } else {
+      const { area = null, block = null, street = null, building = null } = last.address || {};
+      session.orderType = 'DELIVERY';
+      session.pickupLocationId = null;
+      session.customer = { ...session.customer, area, block, street, building };
+      session.location = last.pin ? { lat: last.pin.lat, lng: last.pin.lng } : null;
+    }
+  } else if (what === 'delivery') {
+    session.orderType = 'DELIVERY';
+    session.pickupLocationId = null;
+    session.location = null;
+    session.customer = { ...session.customer, area: null, block: null, street: null, building: null };
+  }
+  const reply = reviewReply(session, reviewOrder(session, settings, catalogue, branches, zones, promotions));
+  sessions.remember(session, 'assistant', reply.text);
+  return reply;
+};
+
 const MENU_WORDS = /^(main menu|options|help|القائمة|قائمة|القائمة الرئيسية|مساعدة)[\s!.؟?]*$/i;
 const CATALOGUE_WORDS = /^(menu|the menu|catalog(ue)?|المنيو|منيو)[\s!.؟?]*$/i;
 // A short message that mentions the link ("link", "send link", "أبي الرابط", "ابي رابط الدفع لو سمحت").
 // "رابط المنيو" / "menu link" asks for the menu, not for a payment link: that goes to the agent.
 const asksForLink = (typed) => typed.split(/\s+/).length <= 6 && /(\blink\b|رابط|لينك|الرابط)/i.test(typed) && !/(\bmenu\b|منيو|قائمة|موقع|location)/i.test(typed);
+// "Same as last time" on its own (a word of politeness around it at most). With more in the message ("same as last
+// time but no onions") it goes to the agent, whose "order_again" action brings the same reply.
+const ORDER_AGAIN_WORDS =
+  /^(?:(?:i\s+)?(?:want|would like|'d like|need)\s+|please\s+|can i (?:have|get)\s+|(?:ابي|أبي|ابغى|أبغى|ابغي|أبغي|بغيت|عطني|ممكن|ودي)\s+)?(?:the\s+)?(?:same as (?:last time|before|my last order)|same order(?: again)?|same again|(?:repeat|redo) (?:my |the )?(?:last |previous )?order|order again|re-?order|نفس (?:الطلب|طلبي)(?: (?:السابق|الماضي|الأخير|الاخير|اللي قبل))?|نفس (?:المرة|المره) (?:الماضية|الماضيه|اللي فاتت|السابقة|السابقه)|نفس (?:آخر|اخر) طلب|(?:كرر|كررلي|كرر لي|عيد|أعيد|اعيد) (?:طلبي|الطلب|نفس الطلب)(?: (?:السابق|الماضي|الأخير|الاخير))?|اطلب نفس الطلب)(?:\s+(?:please|pls|again|thanks|لو سمحت|من فضلك|مرة ثانية|مره ثانيه|بليز))*[\s!.,،؟?]*$/i;
 const GREETING = /^(hi+|hello+|hey+|hala|salam|good (morning|evening)|السلام عليكم|سلام|هلا|هلا والله|هلا وغلا|مرحبا|مرحبًا|أهلا|اهلا|مساء الخير|صباح الخير)[\s!.,،؟?]*$/i;
 
 /**
@@ -989,7 +1199,7 @@ const keywordLang = (typed, current) => (/[\u0600-\u06FF]/.test(typed) ? 'ar' : 
 const handleMenu = async (session, { replyId, text }) => {
   const typed = (text || '').trim();
   // A keyword used to be answered in the language of the customer's earlier messages, whatever it was written in.
-  if (!replyId && (MENU_WORDS.test(typed) || CATALOGUE_WORDS.test(typed) || asksForLink(typed))) session.lang = keywordLang(typed, session.lang);
+  if (!replyId && (MENU_WORDS.test(typed) || CATALOGUE_WORDS.test(typed) || ORDER_AGAIN_WORDS.test(typed) || asksForLink(typed))) session.lang = keywordLang(typed, session.lang);
   const copy = t(session.lang);
   if (replyId === 'menu:browse') return catalogueMenu(session.lang, session.phone);
   if (replyId === 'menu:pickup') return branchesMenu(session.lang);
@@ -1002,9 +1212,15 @@ const handleMenu = async (session, { replyId, text }) => {
     return copy.complaintAsk;
   }
   if (replyId === 'menu:team') return handoffReply(session, 'Tapped "Talk to our team"');
+  if (replyId === 'menu:again' || (!replyId && ORDER_AGAIN_WORDS.test(typed))) {
+    sessions.remember(session, 'user', replyId ? 'Tapped "Order again"' : typed);
+    return orderAgainReply(session);
+  }
+  const againTap = /^again:(same|delivery|pickup)(?::(.+))?$/.exec(replyId || '');
+  if (againTap) return againChoice(session, againTap[1], againTap[2] || null);
   const category = /^cat:(.+):(\d+)$/.exec(replyId || '');
   if (category) return itemsMenu(session.lang, category[1], Number(category[2]));
-  if (!replyId && MENU_WORDS.test(typed)) return mainMenu(session.lang);
+  if (!replyId && MENU_WORDS.test(typed)) return mainMenu(session.lang, null, session);
   if (!replyId && CATALOGUE_WORDS.test(typed)) return catalogueMenu(session.lang, session.phone);
   return null;
 };
@@ -1047,6 +1263,14 @@ export const runAgent = async (session, text) => {
   } catch (error) {
     console.error('[flow] completion failed', error.message);
     return copy.aiUnavailable;
+  }
+  // "Same as last time": the system rebuilds the order from what it kept, never the model (it does not know what the
+  // last order held). Whatever else the model put in this answer (items, details) is not used.
+  if (result.action === 'order_again') {
+    if (!ownLang && (result.lang === 'ar' || result.lang === 'en')) session.lang = result.lang;
+    const reply = await orderAgainReply(session);
+    sessions.save(session);
+    return reply;
   }
   // Nothing enters the cart that the customer did not ask for (see unaskedAdds). The model is told what it got
   // wrong and answers the message again, so its reply fits the cart; whatever it then still adds unasked is left
@@ -1229,7 +1453,7 @@ export const runAgent = async (session, text) => {
   };
   switch (action) {
     case 'show_menu':
-      list = mainMenu(session.lang).list;
+      list = mainMenu(session.lang, null, session).list;
       break;
     case 'browse_menu': {
       // The model's own line introduces the menu; only the chat menu keeps its text, which says how to order from it.
@@ -1910,6 +2134,13 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   // A Yes / No under an area question that is no longer open: read as the words on the button.
   if (/^area:/.test(replyId || '')) replyId = null;
 
+  // A plain yes or no right after "Order again" asked about last time's address or branch (see orderAgainReply).
+  if (session.again && session.again.askedSeq === session.replySeq && !replyId && !picked && !location && (isYes(utterance) || isNo(utterance))) {
+    const what = isYes(utterance) ? 'same' : session.lastOrder?.orderType === 'PICKUP' ? 'pickup' : 'delivery';
+    sessions.remember(session, 'user', utterance);
+    return finish(session, await againChoice(session, what, session.again.orderId), fromVoice);
+  }
+
   // A plain yes, typed or spoken, right after the summary places that order: decided here, never by the model.
   // After anything else was said in between, a yes goes to the agent, which can only bring the summary back.
   const awaited = shownReview(session);
@@ -1947,7 +2178,7 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   if (!replyId && !picked && (greeting || (firstContact && !utterance.trim()))) {
     if (greeting) session.lang = detectLang(utterance, session.lang);
     session.complaint = null;
-    return finish(session, mainMenu(session.lang, copy().welcome), false);
+    return finish(session, mainMenu(session.lang, copy().welcome, session), false);
   }
 
   const afterSales = await handleAfterSales(session, { text: utterance, replyId, picked: Boolean(picked) });
