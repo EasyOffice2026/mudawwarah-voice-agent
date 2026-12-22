@@ -78,18 +78,28 @@ export const todaysHours = (branch, now = new Date()) => {
   return today.open === today.close ? '24h' : `${today.open}–${today.close}`;
 };
 
-/** The next opening time ("09:00") within the coming week, or null. */
-export const nextOpening = (branch, now = new Date()) => {
+/** The moment it next opens within the coming week, or null. */
+export const nextOpeningAt = (branch, now = new Date()) => {
   if (!hasHours(branch)) return null;
   // Checked in 15-minute steps over the coming week, so breaks (Friday prayer) and late windows are respected.
   const step = 15 * 60 * 1000;
   for (let t = Math.ceil(now.getTime() / step) * step; t < now.getTime() + 7 * 24 * 3600 * 1000; t += step) {
-    if (isBranchOpen(branch, new Date(t))) {
-      const { minutes } = kuwaitClock(new Date(t));
-      return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-    }
+    if (isBranchOpen(branch, new Date(t))) return new Date(t);
   }
   return null;
+};
+
+/** A moment as Kuwait's clock shows it: { day: 0-6 (Sunday = 0), time: "09:00", date: "2026-12-21" }. */
+export const kuwaitTime = (moment) => {
+  const local = new Date(moment.getTime() + KUWAIT_OFFSET_MINUTES * 60 * 1000);
+  const { day, minutes } = kuwaitClock(moment);
+  return { day, time: `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`, date: local.toISOString().slice(0, 10) };
+};
+
+/** The next opening time ("09:00") within the coming week, or null. */
+export const nextOpening = (branch, now = new Date()) => {
+  const at = nextOpeningAt(branch, now);
+  return at ? kuwaitTime(at).time : null;
 };
 
 /** Delivery zones from the website; none (or no website support yet) means delivery works as before. */

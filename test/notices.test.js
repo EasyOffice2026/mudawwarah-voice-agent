@@ -215,7 +215,9 @@ test('"Talk to our team": the customer is asked to call, and what happens to the
   await notices.deliverDue();
   assert.equal(textsTo(PHONE).length, told);
 
-  // WhatsApp refuses the alert outright: the same answer, and the alert is still tried again for the team.
+  // A new request (as after staff answered): WhatsApp refuses the alert outright. The same answer, and the alert is
+  // still tried again for the team.
+  sessions.get(PHONE).handoff = null;
   refuse.add(KITCHEN);
   await quietly(() => handleInbound({ phone: PHONE, replyId: 'menu:team', text: 'Talk to our team' }));
   assert.equal(textsTo(PHONE).at(-1), callUs);

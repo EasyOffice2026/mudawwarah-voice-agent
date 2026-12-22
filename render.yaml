@@ -2,16 +2,17 @@ services:
   - type: web
     name: mudawwarah-voice-agent
     runtime: node
-    # Free: no disk (Render gives disks only to paid instances), so sessions,
-    # tracked orders and feedback live in memory and are lost on a restart or
-    # deploy. It also sleeps after 15 idle minutes: an outside monitor calling
-    # /ping every 10 minutes keeps it awake (README, "Deploy"). With a paid plan,
-    # set plan: starter and add the disk and DATA_DIR back. Until then /ready answers
-    # 503 with storage.volatile: true (not ready for production: an order on its
-    # way, a payment being waited on or a queued message is lost on a restart).
+    # Starter with a disk (2026-12-22): sessions, tracked orders, checkouts, payments being
+    # waited on, queued messages and feedback are kept in DATA_DIR on the disk, so a restart or
+    # deploy loses nothing. A service with a disk has no zero-downtime deploys: each deploy
+    # stops the old instance first (a short gap; WhatsApp retries what it could not deliver).
     # The health check stays on /ping (is the process up). /ready (webhook, storage,
     # workers) is for people and alerts: a restart would fix nothing it reports.
-    plan: free
+    plan: starter
+    disk:
+      name: data
+      mountPath: /var/data
+      sizeGB: 1
     buildCommand: npm ci
     startCommand: npm start
     healthCheckPath: /ping
@@ -22,6 +23,9 @@ services:
         value: https://mudawwrah-website.onrender.com/api
       - key: MDAWRA_TENANT
         value: mdawra
+      # On the disk above: what must outlive a restart (README, "What survives a restart").
+      - key: DATA_DIR
+        value: /var/data
       - key: CHAT_MODEL
         value: gpt-4.1
       - key: WHATSAPP_TOKEN

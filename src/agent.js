@@ -200,12 +200,43 @@ const AMOUNT = /[\d٠-٩]|\b(?:dinars?|kwd|kd|fils)\b|دينار|دنانير|ف
  * system states the real amount; a sentence that still names one ("Your subtotal is 1.300 KWD.") never reaches
  * the customer. Returns { text, removed }.
  */
-export const withoutTotals = (reply) => {
+const withoutSentences = (reply, drop) => {
   const original = String(reply || '');
   const sentences = original.split(/(?<=[.!?؟])\s+/);
-  const kept = sentences.filter((sentence) => !(TOTAL_WORD.test(sentence) && AMOUNT.test(sentence)));
+  const kept = sentences.filter((sentence) => !drop(sentence));
   return kept.length === sentences.length ? { text: original, removed: false } : { text: kept.join(' ').trim(), removed: true };
 };
+
+export const withoutTotals = (reply) => withoutSentences(reply, (sentence) => TOTAL_WORD.test(sentence) && AMOUNT.test(sentence));
+
+// "We will call you", "our team will get back to you", "بنتصل عليك", "بيردون عليك": promises only staff can keep.
+const STAFF_PROMISE = [
+  /\b(?:call|ring|phone|contact|text|message|reach|email)\s+you\b/i,
+  /\b(?:get|come)\s+back\s+to\s+you\b|\breach\s+out\b|\bbe\s+in\s+touch\b|\bcall\s*back\b/i,
+  /\b(?:team|staff|manager|someone|somebody|colleague|they)\b[^.!?]{0,40}\b(?:will|['’]ll|is going to|are going to|shall)\b[^.!?]{0,30}\b(?:call|contact|reply|respond|answer|reach|message|text|sort|fix|refund|look into|check)/i,
+  /(?:بنتصل|بيتصل|راح\s*(?:ن|ي)تصل|(?:ن|ي)تصل(?:ون)?\s+(?:عليك|فيك)|يكلمونك|بيكلمك|بنكلمك|(?:ن|ي|بن|بي)تواصل(?:ون)?\s+معك|(?:بي|راح\s*ي)ردون?\s+عليك|(?:ن|ي)رجع(?:ون)?\s+لك|(?:ن|ي)رد(?:ون)?\s+عليك\s+(?:بعدين|قريب)|الفريق\s+(?:بي|راح\s*ي)\S+)/,
+];
+/**
+ * The model's reply without the sentences in which it promises something for the staff (a call, a reply, help).
+ * Only the system tells a customer what the team will do, from what really happened ("talk to our team").
+ */
+export const withoutStaffPromises = (reply) => withoutSentences(reply, (sentence) => STAFF_PROMISE.some((p) => p.test(sentence)));
+
+// A sentence about the future of an order "once it is paid" or "when it is ready" describes how things work, not
+// where this order is: it stays.
+const CONDITIONAL = /\b(?:when|once|as soon as|after|if|until|whenever)\b|(?:لما|أول ما|اول ما|بعد ما|إذا|اذا|لو|متى ما)/i;
+const ORDER_CLAIM = [
+  /\b(?:your|the|this)\s+order\b[^.!?]{0,40}?\b(?:is|was|has been|have been|['’]s|will be)\s+(?:now\s+|already\s+|just\s+)?(?:confirmed|accepted|placed|received|being prepared|in preparation|prepared|ready(?!\s+to\b)|on (?:its|the) way|out for delivery|delivered|dispatched|paid|cancell?ed|with the kitchen|in the kitchen)/i,
+  /\b(?:payment|paid)\b[^.!?]{0,30}\b(?:received|confirmed|successful|went through|complete|completed|failed|pending)\b/i,
+  /\byou(?:['’]ve| have)?\s+(?:already\s+)?paid\b/i,
+  /طلبك[^.!?؟]{0,30}(?:تأكد|مؤكد|انأكد|جاهز|بالطريق|في الطريق|طلع|قيد التجهيز|يتجهز|ينجهز|انلغى|ملغي|توصل|وصل(?!ني|تني)|عند المطبخ|بالمطبخ|انستلم|مستلم|مدفوع|انسجل|تسجل)/,
+  /(?:تم|وصل|استلمنا|انستلم)\s+(?:الدفع|المبلغ)|الدفع\s+(?:تم|وصل|ناجح|نجح|ما\s+تم)|دفعت\b/,
+];
+/**
+ * The model's reply without the sentences in which it states an order's status or payment in its own words. Only
+ * the live answer from the website (the "order_status" action) says where an order is.
+ */
+export const withoutOrderClaims = (reply) => withoutSentences(reply, (sentence) => !CONDITIONAL.test(sentence) && ORDER_CLAIM.some((p) => p.test(sentence)));
 
 /** Whether a reply says we do not deliver somewhere. Only used to ask the model again; it decides nothing. */
 export const deniesDelivery = (reply) =>
@@ -376,6 +407,8 @@ COMPLETING THE ORDER
 - When everything is known and the customer wants to finish, set action "place_order". The system then shows the customer the exact order from CURRENT CART with the total and asks them to confirm, so do not list the items or prices yourself in that reply. When the customer confirms (yes, إي، تمام، أكد), set "place_order" again and the order is placed. Never claim an order is placed or paid yourself — the system confirms it with an order number and sends the payment link.
 - Once an order is placed the kitchen is notified automatically and the customer receives updates here when it is being prepared, ready, out for delivery and delivered; if asked, say so.
 - Actions: "show_cart" when they ask what is in the cart; "clear_cart" only when clearly asked; "order_status" when they ask where their order is or want to track it; "human" when they want to talk to a person or a staff member.
+- ORDER STATUS AND PAYMENT: never say yourself whether an order is confirmed, paid, being prepared, ready, on its way, delivered or cancelled, or whether a payment went through, not even from earlier messages: those change by the minute. Whenever the customer asks about an order or a payment, set action "order_status"; the system answers from the restaurant's live system.
+- STAFF: you are not the staff. Never promise that anyone will call, message, reply, contact or get back to the customer, never give a time for it, and never answer for the team (refunds, exceptions, what the manager decides). When the customer wants a person, set action "human"; the system tells them what really happens next.
 - "show_menu" when they ask for the main menu, the options or what you can do (not for food).
 - "browse_menu" whenever the conversation is about choosing food: they ask for the menu or "منيو", what you have, what to eat, for a suggestion or what is popular, for a kind of food ("I want chicken", "عندكم برقر؟", sweets, drinks, breakfast) or for prices, and they have not named an exact item to add yet. Give ONE short suggestion that fits (e.g. "Try our chicken shawarma, here is the menu"); never ask whether they want to see the menu, it is already on its way. The system opens the menu inside WhatsApp, where they pick items and quantities. When they name an exact item, add it instead.
 - "branch_location" when they ask where a branch is, for its location, map, Google pin or directions. Put that branch's number in "locationBranch" (null if they did not say which). The system sends the location itself, so your reply is one short lead-in; never write an address, link or coordinates yourself.

@@ -228,6 +228,8 @@ const dictionary = {
       CANCELLED: (n) => `Order ${n} was cancelled. Contact us if this was a mistake.`,
     },
     statusLabel: {
+      // An order paid online stays PENDING on the website until it is paid: that one is AWAITING_PAYMENT here.
+      AWAITING_PAYMENT: 'waiting for payment',
       PENDING: 'received, waiting for the kitchen',
       CONFIRMED: 'confirmed',
       PREPARING: 'being prepared',
@@ -252,6 +254,9 @@ const dictionary = {
     askComments: 'Thank you! Any comments on the food, the delivery or our service? Reply "no" to skip.',
     feedbackThanks: 'Thank you for your feedback — it goes straight to the team. See you next time!',
     lastOrderStatus: (n, status) => `Your last order ${n} is currently: ${dictionary.en.statusLabel[status] || String(status).toLowerCase()}.`,
+    // An online order not paid yet: never "waiting for the kitchen" (the kitchen does not see it before it is paid).
+    awaitingPayment: (n, total, link, ways) =>
+      `Your last order ${n} is currently: waiting for payment. The kitchen starts once it is paid.${link ? `\nPay${Number.isFinite(total) ? ` ${money(total)}` : ''} securely with ${waysText('en', ways)} here:\n${link}` : ''}`,
     // After a restart on a host without a disk the bot no longer knows the order, so it never says "you have none".
     noOrders: (contact = null) => `I cannot find a recent order from this number.${contact ? ` If you ordered earlier, please call us on ${contact} to check on it.` : ' If you ordered earlier, please check with the restaurant.'}`,
     cartCleared: 'Your cart is empty now. What would you like?',
@@ -260,11 +265,22 @@ const dictionary = {
     notAdded: (items, many = false) => `I did not add ${items} to your cart, because I am not sure you asked for ${many ? 'them' : 'it'}. Reply "yes" if you want ${many ? 'them' : 'it'}.`,
     deliveryAreas: (groups) =>
       ['We deliver to these areas:', ...groups.map(([branch, areas]) => `${branch ? `*From our ${branch} branch*\n` : ''}${areas.join(', ')}`), 'Send me your area and I will tell you the delivery fee.'].join('\n\n'),
-    phoneCallOnly: 'a normal phone call, not WhatsApp',
-    // "Talk to our team": the restaurant asks customers to call (its choice, 2026-12-13).
-    callUs: (contact = null) => `To talk to our team, please call the restaurant${contact ? ` on ${contact}` : ' directly'}. They will help you right away.`,
+    // "Talk to our team". With the dashboard's inbox on, staff answer in this chat (the restaurant's phone is this
+    // WhatsApp number, so a call to it does not reach anyone). `back`: when the team is next at work, outside its hours.
+    handoffInChat: (back = null) =>
+      `I've passed your chat to our team, someone will reply here in this chat.${back ? ` Our team is not available right now: they are back ${back} and will reply then.` : ''}`,
+    // Asked again while the team already has the chat: not the same text twice.
+    handoffAgain: (back = null, inChat = true, contact = null) =>
+      `Our team has already been told and is coming to help you.${inChat ? ' Someone will reply here in this chat.' : contact ? ` For a faster answer you can call us on ${contact}.` : ''}${back ? ` They are back ${back}.` : ''}`,
+    // Without the inbox: the restaurant's own phone, when it is not this WhatsApp number.
+    callUs: (contact = null, back = null) =>
+      `To talk to our team, please call the restaurant${contact ? ` on ${contact}` : ' directly'}. They will help you right away.${back ? ` Our team is back ${back}.` : ''}`,
+    // Without the inbox and without another phone: only the team alert is left.
+    handoffNoChannel: (alerted, back = null) =>
+      alerted ? `I've passed your request to our team.${back ? ` They are back ${back}.` : ''}` : 'I could not reach our team just now. Please try again in a little while.',
     kitchenProblem: (n, phone) => `Customer ${phone} reports order ${n} NOT received / a problem. Please contact them.`,
-    kitchenHuman: (phone, text) => `Customer ${phone} asked for a person: "${text}"`,
+    kitchenHuman: (phone, text, inChat = false) => `Customer ${phone} asked for a person: "${text}"${inChat ? '\nReply in the dashboard Inbox.' : ''}`,
+    kitchenHumanAgain: (phone, inChat = false) => `Customer ${phone} is still waiting for a person.${inChat ? ' Reply in the dashboard Inbox.' : ''}`,
     kitchenFeedback: (n, rating, comment) => `Feedback for order ${n}: ${rating}/5${comment ? ` — "${comment}"` : ''}`,
   },
   ar: {
@@ -414,6 +430,7 @@ const dictionary = {
       CANCELLED: (n) => `تم إلغاء الطلب ${n}. تواصل معنا إذا كان هذا خطأ.`,
     },
     statusLabel: {
+      AWAITING_PAYMENT: 'ينتظر الدفع',
       PENDING: 'مستلم وينتظر المطبخ',
       CONFIRMED: 'مؤكد',
       PREPARING: 'قيد التجهيز',
@@ -438,6 +455,8 @@ const dictionary = {
     askComments: 'شكراً! أي ملاحظات على الأكل أو التوصيل أو الخدمة؟ رد "لا" للتخطي.',
     feedbackThanks: 'شكراً على ملاحظاتك — توصل للفريق مباشرة. نشوفك المرة الجاية!',
     lastOrderStatus: (n, status) => `آخر طلب لك ${n} حالته الآن: ${dictionary.ar.statusLabel[status] || status}.`,
+    awaitingPayment: (n, total, link, ways) =>
+      `آخر طلب لك ${n} حالته الآن: ينتظر الدفع. المطبخ يبدأ أول ما يتم الدفع.${link ? `\nادفع${Number.isFinite(total) ? ` ${money(total)}` : ''} بأمان عن طريق ${waysText('ar', ways)} من هني:\n${link}` : ''}`,
     noOrders: (contact = null) => `ما لقيت طلب قريب من هالرقم.${contact ? ` إذا طلبت قبل، اتصل علينا على ${contact} وتأكد من طلبك.` : ' إذا طلبت قبل، تأكد من المطعم لو سمحت.'}`,
     cartCleared: 'السلة فاضية الحين. شنو تبي تطلب؟',
     cartIntro: 'هذي سلتك:',
@@ -445,10 +464,17 @@ const dictionary = {
     notAdded: (items, many = false) => `ما ضفت ${items} للسلة، لأني مو متأكد إنك ${many ? 'طلبتهم' : 'طلبته'}. رد "إي" إذا ${many ? 'تبيهم' : 'تبيه'}.`,
     deliveryAreas: (groups) =>
       ['نوصل لهالمناطق:', ...groups.map(([branch, areas]) => `${branch ? `*من فرع ${branch}*\n` : ''}${areas.join('، ')}`), 'اكتب لي منطقتك وأقول لك رسوم التوصيل.'].join('\n\n'),
-    phoneCallOnly: 'اتصال عادي، مو واتساب',
-    callUs: (contact = null) => `للتواصل مع فريقنا، اتصل على المطعم${contact ? ` على ${contact}` : ' مباشرة'} وبيساعدونك على طول.`,
+    handoffInChat: (back = null) =>
+      `حوّلت محادثتك لفريقنا، وواحد منهم بيرد عليك هني في نفس المحادثة.${back ? ` الفريق مو متواجد الحين، ويرجع ${back} وبيرد عليك وقتها.` : ''}`,
+    handoffAgain: (back = null, inChat = true, contact = null) =>
+      `فريقنا وصله طلبك وجايين يساعدونك.${inChat ? ' بيردون عليك هني في نفس المحادثة.' : contact ? ` وإذا تبي رد أسرع اتصل علينا على ${contact}.` : ''}${back ? ` الفريق يرجع ${back}.` : ''}`,
+    callUs: (contact = null, back = null) =>
+      `للتواصل مع فريقنا، اتصل على المطعم${contact ? ` على ${contact}` : ' مباشرة'} وبيساعدونك على طول.${back ? ` الفريق يرجع ${back}.` : ''}`,
+    handoffNoChannel: (alerted, back = null) =>
+      alerted ? `بلّغت فريقنا بطلبك.${back ? ` الفريق يرجع ${back}.` : ''}` : 'ما قدرت أوصل لفريقنا الحين. جرّب مرة ثانية بعد شوي لو سمحت.',
     kitchenProblem: (n, phone) => `العميل ${phone} يبلغ أن الطلب ${n} لم يُستلم / فيه مشكلة. الرجاء التواصل معه.`,
-    kitchenHuman: (phone, text) => `العميل ${phone} يطلب التحدث مع شخص: "${text}"`,
+    kitchenHuman: (phone, text, inChat = false) => `العميل ${phone} يطلب التحدث مع شخص: "${text}"${inChat ? '\nرد عليه من صندوق الرسائل في لوحة التحكم.' : ''}`,
+    kitchenHumanAgain: (phone, inChat = false) => `العميل ${phone} لا يزال ينتظر شخصاً.${inChat ? ' رد عليه من صندوق الرسائل في لوحة التحكم.' : ''}`,
     kitchenFeedback: (n, rating, comment) => `تقييم الطلب ${n}: ${rating}/5${comment ? ` — "${comment}"` : ''}`,
   },
 };
