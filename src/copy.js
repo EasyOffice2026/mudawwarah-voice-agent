@@ -201,9 +201,11 @@ const dictionary = {
       alerted
         ? `Your complaint is logged as ${ref}. Our team will review it and contact you shortly.`
         : `Your complaint is logged as ${ref}.${contact ? ` For a quick answer, please call us on ${contact}.` : ''}`,
-    kitchenComplaint: (ref, phone, order, text) => `Complaint ${ref} from ${phone}${order ? ` (order ${order})` : ''}: "${text}"`,
-    kitchenComplaintLive: (ref, phone, order, status, text) => `URGENT complaint ${ref} from ${phone}: order ${order} is not delivered yet (${status}): "${text}"`,
-    kitchenComplaintMore: (ref, phone, order, text, live = false) => `${live ? 'URGENT, ' : ''}more on complaint ${ref} from ${phone}${order ? ` (order ${order}${live ? ', not delivered yet' : ''})` : ''}: "${text}"`,
+    kitchenComplaint: (ref, phone, order, text, requested = null) => `Complaint ${ref} from ${phone}${order ? ` (order ${order}${requested ? `, requested for ${requested}` : ''})` : ''}: "${text}"`,
+    kitchenComplaintLive: (ref, phone, order, status, text, requested = null) =>
+      `URGENT complaint ${ref} from ${phone}: order ${order}${requested ? `, requested for ${requested},` : ''} is not delivered yet (${status}): "${text}"`,
+    kitchenComplaintMore: (ref, phone, order, text, live = false, requested = null) =>
+      `${live ? 'URGENT, ' : ''}more on complaint ${ref} from ${phone}${order ? ` (order ${order}${live ? ', not delivered yet' : ''}${requested ? `, requested for ${requested}` : ''})` : ''}: "${text}"`,
     paymentReceived: (number) => `Payment received for order ${number} — thank you! The kitchen is starting on it now.`,
     paymentFailed: (number) => `The payment for order ${number} did not go through and nothing was charged. You can try the link again, or send "link" for a new one.`,
     // An online order is never turned into cash or card on delivery when its link fails: it waits, unpaid.

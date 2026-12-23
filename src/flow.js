@@ -50,6 +50,7 @@ import {
   withoutKnownAsks,
   quoteText,
   withoutCancelClaims,
+  withoutQuotedPrices,
   plainQuestion,
   asksStatus,
   asksHours,
@@ -583,6 +584,10 @@ const completeOrder = async (attempt, received) => {
   const items = orderItemsText(order, lang);
   const kitchenText = orders.orderSummaryForKitchen(order, context.customer || {}, context.location);
   const pickupBranch = context.pickupBranch || null;
+  // The time the customer asked for, as the order's notes give it to the kitchen ("17:00 on 2026-12-23"), so the
+  // team sees it in a complaint about the order.
+  const asked = /^REQUESTED TIME: (\d{1,2}:\d{2}) \((\d{4}-\d{2}-\d{2})\)/.exec(attempt.payload.notes || '');
+  const requestedTime = asked ? `${asked[1]} on ${asked[2]}` : null;
   const contact = contactText(context.contact);
   if (mismatch) {
     // Mdawra already created the order. Leave it for staff to review before asking for payment or preparation.
@@ -593,24 +598,24 @@ const completeOrder = async (attempt, received) => {
   }
   let reply;
   if (terms.paymentMethod !== 'ONLINE') {
-    orders.track({ order, phone, lang, paymentMethod: terms.paymentMethod, pickupBranch });
+    orders.track({ order, phone, lang, requestedTime, paymentMethod: terms.paymentMethod, pickupBranch });
     await orders.notifyKitchen(kitchenText, { kind: 'new-order', subject: order.id });
     reply = copy.orderPlaced(order.orderNumber, total, items);
   } else if (payment.viaWebsite()) {
     const url = usableUrl(order.paymentUrl);
     if (order.paymentStatus === 'PAID') {
       // The website itself says it is paid.
-      orders.track({ order, phone, lang, paymentMethod: 'ONLINE', pickupBranch, paid: true });
+      orders.track({ order, phone, lang, requestedTime, paymentMethod: 'ONLINE', pickupBranch, paid: true });
       await orders.notifyKitchen(`${kitchenText}\nPAID online — start preparing.`, { kind: 'new-order', subject: order.id });
       reply = copy.orderPlaced(order.orderNumber, total, items);
     } else if (url) {
       // It waits on the website's payment page, unseen by the kitchen, until it is paid.
-      orders.track({ order, phone, lang, paymentMethod: 'ONLINE', paymentUrl: url, pickupBranch, paidThroughWebsite: true, kitchenText });
+      orders.track({ order, phone, lang, requestedTime, paymentMethod: 'ONLINE', paymentUrl: url, pickupBranch, paidThroughWebsite: true, kitchenText });
       reply = copy.payNow(order.orderNumber, total, url, items, context.onlineWays);
     } else {
       // No payment page and no proof of payment: not confirmed, and the kitchen's notice is held back.
       console.error(`[flow] order ${order.orderNumber}: online payment chosen, but the website sent no payment page`);
-      orders.track({ order, phone, lang, paymentMethod: 'ONLINE', pickupBranch, paidThroughWebsite: order.paymentStatus === 'PENDING', kitchenText });
+      orders.track({ order, phone, lang, requestedTime, paymentMethod: 'ONLINE', pickupBranch, paidThroughWebsite: order.paymentStatus === 'PENDING', kitchenText });
       await orders.notifyKitchen(t('en').kitchenPaymentProblem(order.orderNumber, phone));
       reply = copy.payLinkMissing(order.orderNumber, contact);
     }
@@ -624,7 +629,7 @@ const completeOrder = async (attempt, received) => {
       link = null;
     }
     // Unpaid either way: the kitchen's notice waits for the payment, and "link" makes a new link when this one failed.
-    orders.track({ order, phone, lang, paymentMethod: 'ONLINE', paymentReference: link?.reference || null, paymentUrl: link ? usableUrl(link.url) : null, pickupBranch, kitchenText });
+    orders.track({ order, phone, lang, requestedTime, paymentMethod: 'ONLINE', paymentReference: link?.reference || null, paymentUrl: link ? usableUrl(link.url) : null, pickupBranch, kitchenText });
     reply = link ? copy.payNow(order.orderNumber, total, usableUrl(link.url), items) : copy.payLinkLater(order.orderNumber);
   }
   sessions.resetOrder(session);
@@ -1042,6 +1047,10 @@ const handoffReply = async (session, text) => {
  * delivered yet, the team number is alerted at once, marked URGENT, and so is every follow-up; otherwise a
  * follow-up is in the inbox ticket, and goes to the team number only when there is no inbox.
  */
+/** The time the customer asked for the complained-about order ("17:00 on 2026-12-23"), when it had one. */
+const requestedFor = (session, orderNumber, live = null) =>
+  (live?.orderNumber === orderNumber ? live : orders.forPhone(session.phone).find((o) => o.orderNumber === orderNumber))?.requestedTime || null;
+
 const logComplaint = async (session, text, { newProblem = false } = {}) => {
   const copy = t(session.lang);
   const now = Date.now();
@@ -1054,15 +1063,16 @@ const logComplaint = async (session, text, { newProblem = false } = {}) => {
     const orderNumber = more.orderNumber || live?.orderNumber || null;
     support.record({ id: `complaint:${more.ref}:${more.followUps.length}`, phone: session.phone, name, kind: 'COMPLAINT', body: `More about ${more.ref}: ${text}`, ref: more.ref, orderNumber });
     if (!live && support.isEnabled()) return copy.complaintAdded(more.ref);
-    const { contact, outcome } = await alertTeam(session, t('en').kitchenComplaintMore(more.ref, session.phone, orderNumber, text, Boolean(live)), live ? 'complaint-urgent' : 'complaint');
+    const { contact, outcome } = await alertTeam(session, t('en').kitchenComplaintMore(more.ref, session.phone, orderNumber, text, Boolean(live), requestedFor(session, orderNumber, live)), live ? 'complaint-urgent' : 'complaint');
     if (outcome === 'failed') return `${copy.complaintAdded(more.ref)} ${copy.teamUnreachable(contact)}`;
     return live && outcome === 'sent' ? `${copy.complaintAdded(more.ref)} ${copy.complaintLive(live.orderNumber)}` : copy.complaintAdded(more.ref);
   }
   const record = orders.recordComplaint({ phone: session.phone, name, orderNumber: live?.orderNumber || session.lastOrderNumber, text });
+  const requested = requestedFor(session, record.orderNumber, live);
   // Known in this chat from now on: the customer is not asked to describe it again.
   session.lastComplaint = { ref: record.ref, at: now, text: text.slice(0, 120) };
   support.record({ id: `complaint:${record.ref}`, phone: session.phone, name: record.name, kind: 'COMPLAINT', body: text, ref: record.ref, orderNumber: record.orderNumber || null });
-  const alert = live ? t('en').kitchenComplaintLive(record.ref, session.phone, live.orderNumber, live.status, text) : t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text);
+  const alert = live ? t('en').kitchenComplaintLive(record.ref, session.phone, live.orderNumber, live.status, text, requested) : t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text, requested);
   const { contact, outcome } = await alertTeam(session, alert, live ? 'complaint-urgent' : 'complaint');
   // The complaint is logged either way; who will see it soon depends on whether the alert went out.
   if (outcome === 'failed') return `${copy.complaintLogged(record.ref, null, false)} ${copy.teamUnreachable(contact)}`;
@@ -1863,7 +1873,8 @@ export const runAgent = async (session, text) => {
   const priced = withoutWrongPrices(said.text, catalogue, figures);
   // Nor ask again for what this chat already knows (the area, the address, the branch, the problem).
   const unasked2 = withoutKnownAsks(priced.text, knownFields(session, zones));
-  const lead = unasked2.text || (said.removed && !priced.removed && !unasked2.removed && !session.cart.length ? unclaimed.text : '');
+  // A price the system quotes itself below is said once, in its line: the model's sentence with it is left out.
+  const lead = withoutQuotedPrices(unasked2.text || (said.removed && !priced.removed && !unasked2.removed && !session.cart.length ? unclaimed.text : ''), catalogue, toQuote.map((a) => a.item)).text;
   const cartNote = session.cart.length && (cartChanged || said.removed || priced.removed) ? cartLine(session.cart, catalogue, session.lang) : null;
   // The system's prices: what the customer asked about or the model added before showing it, and in place of a
   // wrong price, the real one of the items it named.

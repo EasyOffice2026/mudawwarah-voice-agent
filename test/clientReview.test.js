@@ -5,7 +5,7 @@
 // Every name, phone number, order number and message here is made up; none is taken from a real chat.
 import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { menu as baseMenu, settings as baseSettings, mockFetch, bodyOf, sentMessages, sentTexts, checkouts } from './helpers.js';
+import { menu as baseMenu, settings as baseSettings, mockFetch, bodyOf, sentMessages, sentTexts, checkouts, confirmId } from './helpers.js';
 import * as sessions from '../src/sessions.js';
 import * as orders from '../src/orders.js';
 import * as mdawra from '../src/mdawra.js';
@@ -59,6 +59,7 @@ let calls;
 let modelTurns;
 let created;
 let orderState;
+let placing;
 
 beforeEach(() => {
   // A fixed time, never the clock of the machine running the tests: 14:00 in Kuwait, when the branch is open.
@@ -82,6 +83,8 @@ beforeEach(() => {
   modelTurns = [];
   created = [];
   orderState = { status: 'PENDING', paymentStatus: 'PENDING' };
+  // Orders are refused unless a test lets the website take them.
+  placing = false;
   calls = mockFetch({
     'GET /categories': () => ({ json: menu }),
     'GET /settings': () => ({ json: settings }),
@@ -95,8 +98,10 @@ beforeEach(() => {
       return { json: { result: 'cancelled', orderId: ORDER, orderNumber: NUMBER, status: 'CANCELLED', paymentStatus: 'FAILED', paid: false } };
     },
     'POST /orders': (_url, init) => {
-      created.push(JSON.parse(init.body));
-      return { status: 500, json: { error: 'no order may be placed in these tests' } };
+      const payload = JSON.parse(init.body);
+      created.push(payload);
+      if (!placing) return { status: 500, json: { error: 'no order may be placed in this test' } };
+      return { json: { id: ORDER, orderNumber: NUMBER, status: 'PENDING', paymentStatus: 'PENDING', paymentUrl: PAY_PAGE, total: checkouts.list()[0].terms.total.toFixed(3), orderType: payload.orderType, notes: payload.notes, items: [] } };
     },
     'POST /support/log': () => ({ json: { ok: true } }),
     'POST /12345/messages': () => ({ json: { messages: [{ id: `wamid.out${calls.length}` }] } }),
@@ -255,9 +260,9 @@ test('5a. a normal question after a complaint is answered, and makes no second t
   assert.equal(tickets().length, 1);
   assert.match(logged.text, new RegExp(`Your complaint is logged as ${tickets()[0].ref}\\.`));
 
-  // A price question, as the model would answer it.
+  // A price question, as the model would answer it: the price is said once, in the bot's own line.
   const price = await say('how much is a cola?', turn('en', 'A cola is 0.500 KWD.', { quote: [{ item: 3, quantity: 1, options: [] }] }));
-  assert.match(price.text, /Cola: 0\.500 KWD/);
+  assert.equal(price.text, 'Cola: 0.500 KWD\n\nShall I add it to your cart?');
   assert.equal(tickets().length, 1);
   assert.deepEqual(tickets()[0].followUps || [], [], 'not added to the complaint either');
 
@@ -269,10 +274,20 @@ test('5a. a normal question after a complaint is answered, and makes no second t
 });
 
 test('5b. "you sent my order before the agreed 5:00": a ticket, and URGENT to the team while the order is on its way', async () => {
+  // At 14:00 the customer orders for 5 pm, through the flow: the time goes with the order.
+  placing = true;
+  start({ orderType: 'DELIVERY', cart: [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }], customer: { area: 'Salmiya', block: '4', street: '2', building: '7' }, confirmedZones: ['z-salmiya'] });
+  const noted = await say('deliver it at 5 pm please', turn('en', 'Sure.', { requestedTime: '17:00' }));
+  assert.match(noted.text, /Noted: you want it today at 17:00\./);
+  const summary = await say('that is all', turn('en', 'ok', { action: 'place_order' }));
+  assert.match(summary.text, /Requested time: today at 17:00/);
+  await tap(confirmId(PHONE), 'Confirm order');
+  assert.equal(created.length, 1);
+  assert.match(created[0].notes, /^REQUESTED TIME: 17:00 \(2026-12-23\)/);
+  assert.equal(orders.get(ORDER).requestedTime, '17:00 on 2026-12-23');
+  // Paid, and the driver leaves at 16:20.
+  orders.update({ ...orders.get(ORDER), paid: true, status: 'OUT_FOR_DELIVERY' });
   mock.timers.setTime(kuwait(16, 20));
-  start();
-  unpaidOrder({ paymentMethod: 'CASH', paidThroughWebsite: false, paymentUrl: null });
-  orders.update({ ...orders.get(ORDER), status: 'OUT_FOR_DELIVERY' });
   const reply = await say(
     'why is the driver already coming? we agreed on 5:00, not now',
     turn('en', 'So sorry, it should come at 5:00.', { action: 'complaint', complaint: 'The order was sent out before the agreed time of 5:00' }),
@@ -281,12 +296,31 @@ test('5b. "you sent my order before the agreed 5:00": a ticket, and URGENT to th
   const [ticket] = tickets();
   assert.equal(ticket.orderNumber, NUMBER);
   assert.equal(reply.text, `We are really sorry about this 🙏\n\nYour complaint is logged as ${ticket.ref}. Our team will review it and contact you shortly. Your order ${NUMBER} is not delivered yet, so I've alerted our team right away.`);
-  assert.equal(toKitchen().at(-1), `URGENT complaint ${ticket.ref} from ${PHONE}: order ${NUMBER} is not delivered yet (OUT_FOR_DELIVERY): "The order was sent out before the agreed time of 5:00"`);
+  // The team sees the time the customer asked for.
+  assert.equal(toKitchen().at(-1), `URGENT complaint ${ticket.ref} from ${PHONE}: order ${NUMBER}, requested for 17:00 on 2026-12-23, is not delivered yet (OUT_FOR_DELIVERY): "The order was sent out before the agreed time of 5:00"`);
 
   // More about it is the same ticket, and the team hears at once (the order is still on its way).
   await say('please tell the driver to wait', turn('en', 'Sorry.', { action: 'complaint', complaint: 'asks the driver to wait until 5:00', newProblem: false }));
   assert.equal(tickets().length, 1);
-  assert.match(toKitchen().at(-1), /^URGENT, more on complaint/);
+  assert.equal(toKitchen().at(-1), `URGENT, more on complaint ${ticket.ref} from ${PHONE} (order ${NUMBER}, not delivered yet, requested for 17:00 on 2026-12-23): "asks the driver to wait until 5:00"`);
+
+  // Delivered, a new problem: an ordinary complaint, with the time too.
+  orders.update({ ...orders.get(ORDER), status: 'DELIVERED' });
+  await say('and the garlic sauce was missing', turn('en', 'Sorry!', { action: 'complaint', complaint: 'the garlic sauce was missing', newProblem: true }));
+  assert.match(toKitchen().at(-1), new RegExp(`^Complaint C-\\d{4}-\\d{4}[a-z]? from ${PHONE} \\(order ${NUMBER}, requested for 17:00 on 2026-12-23\\): "the garlic sauce was missing"$`));
+});
+
+test('a price said by the model is said once when the bot quotes it; a price of an item not quoted stays', async () => {
+  start();
+  const once = await say('how much is 20 falafel?', turn('en', 'Good choice! 20 falafel are 6.000 KWD.', { quote: [{ item: 2, quantity: 20, options: [] }] }));
+  assert.equal(once.text, 'Good choice!\n\n20 × Falafel: 20 × 0.300 KWD = 6.000 KWD\n\nShall I add them to your cart?');
+
+  const ar = await say('بكم الكولا؟', turn('ar', 'الكولا بـ 0.500 دينار.', { quote: [{ item: 3, quantity: 1, options: [] }] }));
+  assert.equal(ar.text, 'كولا: 0.500 KWD\n\nأضيفه لسلتك؟');
+
+  // The sentence also prices the shawarma, which the bot does not quote: it stays, so no price is lost.
+  const both = await say('how much is a cola and a shawarma?', turn('en', 'The shawarma is 1.500 KWD and a cola 0.500 KWD.', { quote: [{ item: 3, quantity: 1, options: [] }] }));
+  assert.match(both.text, /^The shawarma is 1\.500 KWD and a cola 0\.500 KWD\./);
 });
 
 // Also: an order at 4 AM while the branch is closed.

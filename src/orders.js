@@ -42,7 +42,7 @@ const persist = () => writeJson(FILE, Object.fromEntries(tracked));
  * `paidThroughWebsite`: the order waits on the website's own payment page. The website keeps it from the kitchen
  * until it is paid, so the kitchen's copy (`kitchenText`) is held back here too and sent when the payment shows.
  */
-export const track = ({ order, phone, lang, paymentMethod, paymentReference = null, paymentUrl = null, pickupBranch = null, paidThroughWebsite = false, kitchenText = null, paid = paymentMethod !== 'ONLINE' }) => {
+export const track = ({ order, phone, lang, paymentMethod, paymentReference = null, paymentUrl = null, pickupBranch = null, paidThroughWebsite = false, kitchenText = null, paid = paymentMethod !== 'ONLINE', requestedTime = null }) => {
   const entry = {
     id: order.id,
     orderNumber: order.orderNumber,
@@ -57,6 +57,8 @@ export const track = ({ order, phone, lang, paymentMethod, paymentReference = nu
     paidThroughWebsite,
     kitchenText,
     paid,
+    // The time the customer asked for ("17:00 on 2026-12-23"), or null for as soon as possible.
+    requestedTime,
     status: order.status || 'PENDING',
     // When that status was last seen to change on the website.
     statusAt: Date.now(),

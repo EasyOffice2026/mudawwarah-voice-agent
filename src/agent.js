@@ -344,6 +344,18 @@ export const withoutKnownAsks = (reply, known) =>
  * What items cost: one line each, the quantity times today's price ("20 × Falafel: 20 × 0.250 KWD = 5.000 KWD"),
  * and their sum when there are several. `lines` are { entry, quantity, options } with the chosen options.
  */
+/**
+ * The model's reply without its sentences that give a price of the items the system quotes in its own line (`nos`,
+ * their catalogue numbers): the price is said once, by the system ("Cola: 0.500 KWD"), not twice. A sentence that
+ * also prices an item not in the quote stays.
+ */
+export const withoutQuotedPrices = (reply, catalogue, nos) =>
+  withoutSentences(reply, (sentence) => {
+    if (!nos?.length || !amountsIn(sentence).length) return false;
+    const named = itemsNamedIn(sentence, catalogue, Infinity);
+    return named.length > 0 && named.every((entry) => nos.includes(entry.no));
+  });
+
 export const quoteText = (lines, lang = 'en') => {
   const name = (o) => (lang === 'ar' && o.nameAr ? o.nameAr : o.nameEn);
   let sum = 0;
