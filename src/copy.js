@@ -289,7 +289,7 @@ const dictionary = {
     totalNeedsBlock: (cart, area) => `${cart}\n\nIn ${area} the delivery fee depends on the block. Which block are you in? Then I will give you the full total with delivery.`,
     totalNeedsType: (cart) => `${cart}\n\nIs it for delivery or pickup? For delivery, the fee of your area is added to the total.`,
     // Opening hours (flow.js, closedState): said before the order is taken, with the offer to send it at opening.
-    closedNow: (opens) => `We are closed right now${opens ? ` and open again ${opens}` : ''}.${opens ? ' I can keep your order and send it to you to confirm as soon as we open. You can also tell me a time you want it.' : ''}`,
+    closedNow: (opens, offer = true) => `We are closed right now${opens ? ` and open again ${opens}` : ''}.${opens && offer ? ' I can keep your order and send it to you to confirm as soon as we open. You can also tell me a time you want it.' : ''}`,
     scheduleOffer: (opens) => `I can keep your order and send it to you to confirm as soon as we open (${opens}). You can also tell me a time you want it.`,
     scheduleButton: 'Send at opening',
     scheduleNoButton: 'No, thanks',
@@ -548,7 +548,7 @@ const dictionary = {
     totalNeedsArea: (cart) => `${cart}\n\nرسوم التوصيل تعتمد على منطقتك. بأي منطقة أنت؟ وأقول لك الحساب كامل مع التوصيل.`,
     totalNeedsBlock: (cart, area) => `${cart}\n\nفي ${area} رسوم التوصيل تعتمد على القطعة. أي قطعة؟ وأقول لك الحساب كامل مع التوصيل.`,
     totalNeedsType: (cart) => `${cart}\n\nتبيه توصيل ولا استلام من الفرع؟ للتوصيل تنضاف رسوم منطقتك على الحساب.`,
-    closedNow: (opens) => `إحنا مسكرين الحين${opens ? ` ونفتح ${opens}` : ''}.${opens ? ' أقدر أحفظ لك طلبك وأرسله لك تأكده أول ما نفتح. وتقدر تقول لي الوقت اللي تبيه فيه.' : ''}`,
+    closedNow: (opens, offer = true) => `إحنا مسكرين الحين${opens ? ` ونفتح ${opens}` : ''}.${opens && offer ? ' أقدر أحفظ لك طلبك وأرسله لك تأكده أول ما نفتح. وتقدر تقول لي الوقت اللي تبيه فيه.' : ''}`,
     scheduleOffer: (opens) => `أقدر أحفظ لك طلبك وأرسله لك تأكده أول ما نفتح (${opens}). وتقدر تقول لي الوقت اللي تبيه فيه.`,
     scheduleButton: 'أرسله أول ما تفتحون',
     scheduleNoButton: 'لا، شكراً',

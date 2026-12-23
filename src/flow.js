@@ -1452,6 +1452,14 @@ const pendingAddReply = async (session, yes) => {
     return reply;
   }
   const text = [cartLine(session.cart, catalogue, session.lang), copy.anythingElse].filter(Boolean).join('\n\n');
+  // Closed, and the offer to keep the order could not have its buttons with the price question: it comes now.
+  const closed = session.scheduled ? null : closedState(session, store.settings, store.branches, store.zones);
+  if (closed?.opensAt && offerOwed(session, closed)) {
+    session.closedNotice = closed.key;
+    const offered = `${text}\n\n${copy.scheduleOffer(whenText(closed.opensAt, session.lang))}`;
+    sessions.remember(session, 'assistant', offered);
+    return { text: offered, buttons: scheduleButtons(session) };
+  }
   sessions.remember(session, 'assistant', text);
   return text;
 };
@@ -1503,8 +1511,11 @@ const scheduleButtons = (session) => [
 ];
 
 /** What is said when the order cannot be made now: when it opens, and the offer to send the order then. */
-const closedText = (session, closed, settings) =>
-  closed.whole ? t(session.lang).closed(settings.workingHours) : t(session.lang).closedNow(closed.opensAt ? whenText(closed.opensAt, session.lang) : null);
+const closedText = (session, closed, settings, offer = true) =>
+  closed.whole ? t(session.lang).closed(settings.workingHours) : t(session.lang).closedNow(closed.opensAt ? whenText(closed.opensAt, session.lang) : null, offer);
+// The closed line was said in a reply whose buttons were taken (the price question's Yes / No), so "Send at opening"
+// is still owed: it comes with the next reply that has room for its buttons.
+const offerOwed = (session, closed) => session.closedNotice === `${closed.key}:offer`;
 
 /** "Send at opening" / "No, thanks" under the closed message. */
 const scheduleReply = async (session, yes) => {
@@ -1926,9 +1937,16 @@ export const runAgent = async (session, text) => {
   if ((session.cart.length || toQuote.length) && action !== 'place_order' && !session.scheduled) {
     const closed = closedState(session, settings, branches, zones);
     if (closed && session.closedNotice !== closed.key) {
-      session.closedNotice = closed.key;
-      parts.push(closedText(session, closed, settings));
-      if (closed.opensAt && !buttons) buttons = scheduleButtons(session);
+      const owed = offerOwed(session, closed);
+      if (closed.opensAt && buttons) {
+        // The buttons are taken (the price question): when it opens now, the offer with its buttons later.
+        if (!owed) parts.push(closedText(session, closed, settings, false));
+        session.closedNotice = `${closed.key}:offer`;
+      } else {
+        parts.push(owed && closed.opensAt ? t(session.lang).scheduleOffer(whenText(closed.opensAt, session.lang)) : closedText(session, closed, settings));
+        if (closed.opensAt) buttons = scheduleButtons(session);
+        session.closedNotice = closed.key;
+      }
     }
   }
   const withoutNotes = () => {
