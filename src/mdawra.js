@@ -184,3 +184,21 @@ export const trackOrder = (id) => request(`/orders/track/${id}`);
  */
 export const cancelUnpaid = (id, phone) =>
   request(`/orders/${encodeURIComponent(id)}/cancel-unpaid`, { method: 'POST', headers: { 'X-Support-Key': config.support.key }, body: JSON.stringify({ phone: String(phone || '') }) });
+
+/**
+ * One day's report as a short message, all branches (GET /reports/daily/text, website feat/daily-report), by the
+ * key the bot shares with the support inbox: { date, branchId, lang, text }. `date` is YYYY-MM-DD, the restaurant's
+ * calendar day; `lang` en or ar. 401 without the right key, 400 for a bad or future date. An answer without a
+ * text is an outage, never sent as an empty report.
+ */
+export const dailyReportText = async (date, lang = 'en') => {
+  const body = await request(`/reports/daily/text?date=${encodeURIComponent(date)}&lang=${lang === 'ar' ? 'ar' : 'en'}`, {
+    headers: { 'X-Support-Key': config.support.key },
+  });
+  if (typeof body?.text !== 'string' || !body.text.trim()) {
+    const error = new Error('Mdawra API /reports/daily/text answered without a text');
+    error.status = 502;
+    throw error;
+  }
+  return body;
+};

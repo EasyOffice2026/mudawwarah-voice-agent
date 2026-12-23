@@ -32,12 +32,34 @@ const send = async (payload, options = {}) => {
   }
   // A copy for the dashboard's support inbox (off unless set up).
   const messageId = body?.messages?.[0]?.id;
-  if (messageId) support.noteSent(payload, messageId, options);
+  if (messageId && options.inbox !== false) support.noteSent(payload, messageId, options);
   return body;
 };
 
-/** `author`: a staff member answering from the dashboard's inbox (the inbox shows who wrote it). */
-export const sendText = (to, text, { author = null } = {}) => send({ to, type: 'text', text: { body: truncate(text, 4096), preview_url: false } }, { author });
+/**
+ * `author`: a staff member answering from the dashboard's inbox (the inbox shows who wrote it). `inbox: false`
+ * keeps the message out of the inbox (the owner's daily report: its sales figures are not for every staff member).
+ */
+export const sendText = (to, text, { author = null, inbox = true } = {}) =>
+  send({ to, type: 'text', text: { body: truncate(text, 4096), preview_url: false } }, { author, inbox });
+
+/**
+ * An approved message template ({ name, language, params }): the only message WhatsApp delivers to a number that
+ * has not written in the last 24 hours. `params` fill the body's {{1}}, {{2}}… in order. Never copied to the inbox.
+ */
+export const sendTemplate = (to, { name, language, params = [] }) =>
+  send(
+    {
+      to,
+      type: 'template',
+      template: {
+        name,
+        language: { code: language },
+        ...(params.length ? { components: [{ type: 'body', parameters: params.map((text) => ({ type: 'text', text: String(text) })) }] } : {}),
+      },
+    },
+    { inbox: false },
+  );
 
 /** Up to 3 quick-reply buttons; titles are capped at 20 characters by WhatsApp. */
 export const sendButtons = (to, text, buttons) =>

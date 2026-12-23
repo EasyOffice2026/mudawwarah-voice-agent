@@ -4,6 +4,7 @@ import * as orders from './orders.js';
 import { startReconciling, recover } from './flow.js';
 import { checkKey } from './openai.js';
 import * as support from './support.js';
+import * as dailyReport from './dailyReport.js';
 
 app.listen(config.port, async () => {
   console.log(`Mudawwarah voice agent listening on :${config.port} (tenant ${config.mdawra.tenant}, payment ${config.payment.provider})`);
@@ -16,6 +17,15 @@ app.listen(config.port, async () => {
   if (!orders.teamIsAlerted()) console.warn('KITCHEN_WHATSAPP_NUMBER not set — complaints, "talk to our team" and "order not received" alert nobody; customers are given the restaurant phone from the website settings instead');
   orders.startPolling();
   startReconciling();
+  // The owner's daily report on WhatsApp (DAILY_REPORT_TO); said at start whether it can work.
+  const report = config.dailyReport;
+  if (report.to.length) {
+    const { h, m } = dailyReport.timeOfDay();
+    console.log(`[startup] daily report at ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} Kuwait time, in ${report.lang === 'ar' ? 'Arabic' : 'English'}, to ${report.to.length} number(s)`);
+    if (!config.support.key) console.error('[startup] DAILY_REPORT_TO is set but SUPPORT_INBOX_KEY is not: the website gives no daily report without it, none is sent');
+    if (!report.template) console.warn('[startup] DAILY_REPORT_TEMPLATE not set: a number that has not written to the bot in the last 24 hours will not get the daily report');
+    dailyReport.start();
+  }
   // What a restart cut off (needs DATA_DIR): orders that were being sent, messages that were waiting.
   recover()
     .then((found) => {

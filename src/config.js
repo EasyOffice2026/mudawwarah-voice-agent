@@ -40,6 +40,23 @@ export const config = {
   // (POST /orders/:id/cancel-unpaid, with SUPPORT_INBOX_KEY). Off until the website has that endpoint: "true" turns
   // it on. Off, a request to cancel goes to the team as a "talk to our team" request.
   cancelUnpaid: process.env.CANCEL_UNPAID_ORDERS === 'true',
+  // The day's report from the website (GET /reports/daily/text, with SUPPORT_INBOX_KEY), sent every night on
+  // WhatsApp (src/dailyReport.js). Off while DAILY_REPORT_TO is empty.
+  dailyReport: {
+    // Who gets it: WhatsApp numbers with country code, "," between them (spaces inside a number are fine).
+    to: (process.env.DAILY_REPORT_TO || '')
+      .split(/[,;|\n]+/)
+      .map((n) => n.replace(/\D/g, '').replace(/^00/, ''))
+      .filter(Boolean),
+    // When, in Kuwait time (HH:MM). Before 06:00 it is the report of the day that just ended.
+    time: process.env.DAILY_REPORT_TIME || '23:30',
+    lang: process.env.DAILY_REPORT_LANG === 'ar' ? 'ar' : 'en',
+    // An approved Meta message template, for a number that has not written to the bot in the last 24 hours (when
+    // WhatsApp allows no plain message). Its body takes 2 values: {{1}} the date, {{2}} the report on one line.
+    template: process.env.DAILY_REPORT_TEMPLATE || '',
+    // The template's language code exactly as approved in Meta ("en", "en_US", "ar"). Empty: DAILY_REPORT_LANG.
+    templateLang: process.env.DAILY_REPORT_TEMPLATE_LANG || '',
+  },
   // A server key for Google's Geocoding API: the area and street are then read from a shared pin (src/places.js).
   googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
