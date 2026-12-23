@@ -49,6 +49,11 @@ import {
   itemsNamedIn,
   withoutKnownAsks,
   quoteText,
+  withoutCancelClaims,
+  plainQuestion,
+  asksStatus,
+  asksHours,
+  OPEN_COMPLAINT_MS,
 } from './agent.js';
 
 const RESTAURANT_NAME = 'Modawrah';
@@ -1030,16 +1035,138 @@ const handoffReply = async (session, text) => {
   return copy.handoffNoChannel(outcome === 'sent', back);
 };
 
-/** Logs the complaint, alerts the team and gives the customer a reference. */
-const logComplaint = async (session, text) => {
+/**
+ * A complaint: one ticket per problem. While a complaint of this chat is open (OPEN_COMPLAINT_MS since its last
+ * message), more about it goes into that ticket (the same reference, in complaints.json and in the inbox), never a
+ * new one; only a different problem (`newProblem`, the model's call) opens another. About an order that is not
+ * delivered yet, the team number is alerted at once, marked URGENT, and so is every follow-up; otherwise a
+ * follow-up is in the inbox ticket, and goes to the team number only when there is no inbox.
+ */
+const logComplaint = async (session, text, { newProblem = false } = {}) => {
   const copy = t(session.lang);
-  const record = orders.recordComplaint({ phone: session.phone, name: session.customer?.name || session.waName, orderNumber: session.lastOrderNumber, text });
+  const now = Date.now();
+  const name = session.customer?.name || session.waName;
+  const live = orders.liveFor(session.phone);
+  const open = newProblem ? null : recentComplaint(session);
+  const more = open ? orders.addToComplaint(open.ref, text) : null;
+  if (more) {
+    session.lastComplaint = { ...open, at: now };
+    const orderNumber = more.orderNumber || live?.orderNumber || null;
+    support.record({ id: `complaint:${more.ref}:${more.followUps.length}`, phone: session.phone, name, kind: 'COMPLAINT', body: `More about ${more.ref}: ${text}`, ref: more.ref, orderNumber });
+    if (!live && support.isEnabled()) return copy.complaintAdded(more.ref);
+    const { contact, outcome } = await alertTeam(session, t('en').kitchenComplaintMore(more.ref, session.phone, orderNumber, text, Boolean(live)), live ? 'complaint-urgent' : 'complaint');
+    if (outcome === 'failed') return `${copy.complaintAdded(more.ref)} ${copy.teamUnreachable(contact)}`;
+    return live && outcome === 'sent' ? `${copy.complaintAdded(more.ref)} ${copy.complaintLive(live.orderNumber)}` : copy.complaintAdded(more.ref);
+  }
+  const record = orders.recordComplaint({ phone: session.phone, name, orderNumber: live?.orderNumber || session.lastOrderNumber, text });
   // Known in this chat from now on: the customer is not asked to describe it again.
-  session.lastComplaint = { ref: record.ref, at: Date.now() };
+  session.lastComplaint = { ref: record.ref, at: now, text: text.slice(0, 120) };
   support.record({ id: `complaint:${record.ref}`, phone: session.phone, name: record.name, kind: 'COMPLAINT', body: text, ref: record.ref, orderNumber: record.orderNumber || null });
-  const { contact, outcome } = await alertTeam(session, t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text), 'complaint');
+  const alert = live ? t('en').kitchenComplaintLive(record.ref, session.phone, live.orderNumber, live.status, text) : t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text);
+  const { contact, outcome } = await alertTeam(session, alert, live ? 'complaint-urgent' : 'complaint');
   // The complaint is logged either way; who will see it soon depends on whether the alert went out.
-  return outcome === 'failed' ? `${copy.complaintLogged(record.ref, null, false)} ${copy.teamUnreachable(contact)}` : copy.complaintLogged(record.ref, contact, outcome === 'sent');
+  if (outcome === 'failed') return `${copy.complaintLogged(record.ref, null, false)} ${copy.teamUnreachable(contact)}`;
+  const logged = copy.complaintLogged(record.ref, contact, outcome === 'sent');
+  return live && outcome === 'sent' ? `${logged} ${copy.complaintLive(live.orderNumber)}` : logged;
+};
+
+/**
+ * What cannot be cancelled here goes to the team as an urgent "talk to our team" request: recorded in the inbox,
+ * the team number alerted, and the customer told what happens next (in this chat with the inbox on).
+ */
+const cancelToTeam = async (session, n, why, line) => {
+  const copy = t(session.lang);
+  const now = Date.now();
+  const inChat = support.isEnabled();
+  const back = teamBackText(session.lang, new Date(now));
+  support.record({ phone: session.phone, name: session.customer?.name || session.waName, kind: 'HANDOFF', body: `Wants to cancel order ${n}, not done by the bot: ${why}`, orderNumber: n || null });
+  const { contact } = await teamContact(session.lang);
+  const { outcome } = await alertTeam(session, t('en').kitchenCancel(session.phone, n, why, inChat), 'cancel', { correct: !inChat && !contact });
+  if (inChat || outcome === 'sent') session.handoff = { at: now, remindedAt: now };
+  const next = inChat ? copy.handoffInChat(back) : contact ? copy.callUs(contact, back) : copy.handoffNoChannel(outcome === 'sent', back);
+  return `${line} ${next}`;
+};
+
+/**
+ * "Cancel my order" (the model's "cancel_order"): the customer's latest order, read live from the website. Only an
+ * order still waiting for its online payment is offered "Do you want to cancel order N?" with Yes / No buttons that
+ * carry that order's id (cancelAnswer does the rest). One already cancelled is said so; one the kitchen has, one
+ * already paid, or a cash order goes to the team. Nothing is cancelled here: only the Yes does that, through the
+ * website. With CANCEL_UNPAID_ORDERS off, the request goes to the team as "talk to our team".
+ */
+const cancelOrderReply = async (session, text) => {
+  const copy = t(session.lang);
+  const orderId = session.lastOrderId || orders.forPhone(session.phone)[0]?.id || null;
+  if (!orderId) return copy.cancelNoOrder;
+  const number = orders.get(orderId)?.orderNumber || (orderId === session.lastOrderId ? session.lastOrderNumber : null) || '';
+  if (!config.cancelUnpaid) return handoffReply(session, `Wants to cancel order ${number}: ${text}`);
+  let order;
+  try {
+    order = await mdawra.trackOrder(orderId);
+  } catch (error) {
+    if (error.status === 404) return copy.cancelNoOrder;
+    console.error('[cancel] status check failed for', number, error.message);
+    return cancelToTeam(session, number, 'its status could not be read', copy.cancelFailed(number));
+  }
+  const id = order.id || orderId;
+  const n = order.orderNumber || number;
+  const entry = orders.get(id);
+  if (order.status === 'CANCELLED') {
+    if (entry) orders.untrack(id);
+    return copy.cancelAlready(n);
+  }
+  if (order.status !== 'PENDING') return cancelToTeam(session, n, `the kitchen has it (status ${order.status})`, copy.cancelInKitchen(n));
+  if (entry?.paymentMethod === 'ONLINE' && entry.paid) return cancelToTeam(session, n, 'it is already paid', copy.cancelPaid(n));
+  if (entry && entry.paymentMethod !== 'ONLINE') return cancelToTeam(session, n, `it is paid ${String(entry.paymentMethod || 'cash').toLowerCase()} on delivery, not online`, copy.cancelNotHere(n));
+  session.cancelAsk = { orderId: id, orderNumber: n, askedSeq: (session.replySeq || 0) + 1 };
+  return {
+    text: copy.cancelAsk(n),
+    buttons: [
+      { id: `cancel:yes:${id}`, title: copy.cancelYesButton },
+      { id: `cancel:no:${id}`, title: copy.cancelNoButton },
+    ],
+  };
+};
+
+/**
+ * The answer to "Do you want to cancel order N?" (its buttons, or a plain yes or no right after it). Yes asks the
+ * website to cancel (mdawra.cancelUnpaid), which checks the payment with the gateway first and cancels only an
+ * order not paid. What it says is what the customer is told: cancelled (tracking stops; the link is dead), already
+ * paid or with the kitchen (not cancelled: the team is alerted and helps in this chat), or no answer (the team
+ * checks). This is the only place an order is ever cancelled.
+ */
+const cancelAnswer = async (session, orderId, yes) => {
+  const copy = t(session.lang);
+  const asked = session.cancelAsk?.orderId === orderId ? session.cancelAsk : null;
+  session.cancelAsk = null;
+  const entry = orders.get(orderId);
+  // Only the customer's own order; the website checks the phone the order was placed with as well.
+  if (entry && entry.phone !== session.phone) return copy.cancelNoOrder;
+  const n = entry?.orderNumber || asked?.orderNumber || (orderId === session.lastOrderId ? session.lastOrderNumber : null) || '';
+  if (!yes) return n ? copy.cancelKept(n) : copy.anythingElse;
+  if (!config.cancelUnpaid) return handoffReply(session, `Wants to cancel order ${n}`);
+  let answer;
+  try {
+    answer = await mdawra.cancelUnpaid(orderId, session.phone);
+  } catch (error) {
+    // "Not cancellable" is an answer (409 with the order's state); anything else is not.
+    if (error.status === 409 && error.body?.result === 'not_cancellable') answer = error.body;
+    else {
+      console.error('[cancel] cancel failed for', n || orderId, error.message);
+      const why = mdawra.timedOut(error) ? 'the website did not answer in time, so it may or may not be cancelled' : `the website did not cancel it (${[error.status, error.code].filter(Boolean).join(' ') || error.message})`;
+      return cancelToTeam(session, n, why, copy.cancelFailed(n));
+    }
+  }
+  const number = answer.orderNumber || n;
+  if (answer.result === 'cancelled') {
+    orders.untrack(orderId);
+    if (answer.paid) return cancelToTeam(session, number, 'it is cancelled, but a payment for it came in: a refund is needed', copy.cancelPaidLate(number));
+    support.record({ phone: session.phone, name: session.customer?.name || session.waName, kind: 'NOTE', body: `Order ${number} cancelled at the customer's request on WhatsApp (not paid)`, orderNumber: number || null });
+    return copy.cancelDone(number);
+  }
+  if (answer.result === 'already_paid') return cancelToTeam(session, number, 'it is already paid', copy.cancelPaid(number));
+  const kitchen = answer.status && !['PENDING', 'CANCELLED'].includes(answer.status);
+  return cancelToTeam(session, number, `the website would not cancel it (status ${answer.status || 'unknown'}, payment ${answer.paymentStatus || 'unknown'})`, kitchen ? copy.cancelInKitchen(number) : copy.cancelNotHere(number));
 };
 
 /** A line for the customer followed by the menu (the same menu "menu" sends), the line coming first. */
@@ -1230,8 +1357,12 @@ const handleMenu = async (session, { replyId, text }) => {
   if (replyId === 'menu:pay' || (!replyId && asksForLink(typed))) return paymentLinkReply(session);
   if (replyId === 'menu:complaint') {
     session.complaint = { stage: 'DESCRIBE' };
-    return copy.complaintAsk;
+    // An open complaint: what they write next goes into it (logComplaint), not into a ticket of its own.
+    const open = recentComplaint(session);
+    return open ? copy.complaintAddAsk(open.ref) : copy.complaintAsk;
   }
+  const cancelTap = /^cancel:(yes|no):(.+)$/.exec(replyId || '');
+  if (cancelTap) return cancelAnswer(session, cancelTap[2], cancelTap[1] === 'yes');
   if (replyId === 'menu:team') return handoffReply(session, 'Tapped "Talk to our team"');
   if (replyId === 'menu:again' || (!replyId && ORDER_AGAIN_WORDS.test(typed))) {
     sessions.remember(session, 'user', replyId ? 'Tapped "Order again"' : typed);
@@ -1451,7 +1582,7 @@ const totalReply = (session, { settings, catalogue, branches, zones, promotions 
 };
 
 /** The last complaint of this chat, while it is recent enough to be what the customer is talking about. */
-const recentComplaint = (session) => (session.lastComplaint && Date.now() - session.lastComplaint.at < 12 * 3600 * 1000 ? session.lastComplaint : null);
+const recentComplaint = (session) => (session.lastComplaint && Date.now() - session.lastComplaint.at < OPEN_COMPLAINT_MS ? session.lastComplaint : null);
 
 /** What this chat already knows, which the model must not ask for again (withoutKnownAsks). */
 const knownFields = (session, zones) => {
@@ -1685,7 +1816,10 @@ export const runAgent = async (session, text) => {
   // what is missing for it). A customer added a drink after the summary and had to ask to finish a second time.
   const revised = reviewing && edited && result.action === 'none' && session.cart.length > 0 && !missingOptions.length;
   // An item held back for its price waits for the customer's yes before any summary.
-  const action = (completedDetails || revised) && !held.length ? 'place_order' : result.action;
+  // A plain question about a price, the total, the hours or the order's status is never a complaint ticket.
+  const plain = result.action === 'complaint' && plainQuestion(text);
+  const routed = plain ? (asksStatus(text) && (session.lastOrderId || orders.forPhone(session.phone).length) ? 'order_status' : session.cart.length && asksTotal(text) ? 'show_total' : 'none') : result.action;
+  const action = (completedDetails || revised) && !held.length ? 'place_order' : routed;
   // Right after a pin, the model asked for block and street now and then: what the pin leaves is asked in fixed words.
   let afterPin = null;
   if (pinArrived && action === 'none' && session.orderType !== 'PICKUP') {
@@ -1699,7 +1833,10 @@ export const runAgent = async (session, text) => {
   // team, or stating where an order is or whether it is paid, is left out. "Talk to our team" and the live order
   // status say those, from what really happened.
   const unpromised = withoutStaffPromises(result.reply);
-  const unclaimed = withoutOrderClaims(unpromised.text);
+  const claimed = withoutOrderClaims(unpromised.text);
+  // Nor does it ever cancel: "I've cancelled it" is left out. Only the cancel_order action cancels, via the website.
+  const uncancelled = withoutCancelClaims(claimed.text);
+  const unclaimed = { text: uncancelled.text, removed: claimed.removed || uncancelled.removed };
   // Nor does it do sums for the customer: a sentence of its reply that states a subtotal or total is left out, and
   // the cart with its real subtotal follows from the system whenever the cart changed.
   const said = withoutTotals(unclaimed.text);
@@ -1824,11 +1961,16 @@ export const runAgent = async (session, text) => {
       if (unpinned.length) parts.push(unpinned.join('\n\n'));
       break;
     }
+    case 'cancel_order':
+      // Fixed words only: the model's own line could not know whether the order can still be cancelled.
+      parts[0] = null;
+      attach(await cancelOrderReply(session, text));
+      break;
     case 'complaint':
       if (result.complaint?.trim()) {
         // Already described: a fixed apology, not the model's words (it tended to ask "what exactly?" anyway).
         parts[0] = t(session.lang).complaintSorry;
-        parts.push(await logComplaint(session, result.complaint.trim()));
+        parts.push(await logComplaint(session, result.complaint.trim(), { newProblem: result.newProblem === true }));
       } else if (recentComplaint(session)) {
         // Described and logged earlier in this chat: never "please describe the problem" a second time.
         parts[0] = null;
@@ -1896,6 +2038,11 @@ export const runAgent = async (session, text) => {
       break;
     default:
       break;
+  }
+  // An hours question the model took for a complaint: its apology gives way to the hours from the website.
+  if (plain && action === 'none' && asksHours(text) && settings.workingHours) {
+    parts[0] = null;
+    parts.push(t(session.lang).hoursAre(settings.workingHours));
   }
   // "What is my total" / "with delivery": the system's own sum, with the area's delivery fee (or the question for
   // the area). The model's own figure was 1.000 short once: it left the fee out.
@@ -2509,6 +2656,11 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   // A Yes / No under an area question that is no longer open: read as the words on the button.
   if (/^area:/.test(replyId || '')) replyId = null;
 
+  // A plain yes or no right after "Do you want to cancel order N?" (cancelOrderReply).
+  if (session.cancelAsk && session.cancelAsk.askedSeq === session.replySeq && !replyId && !picked && !location && (isYes(utterance) || isNo(utterance))) {
+    sessions.remember(session, 'user', utterance);
+    return finish(session, await cancelAnswer(session, session.cancelAsk.orderId, isYes(utterance)), fromVoice);
+  }
   // A plain yes or no right after "shall I add it?" (prices first, see quoteFor).
   if (session.pendingAdd && session.pendingAdd.askedSeq === session.replySeq && !replyId && !picked && !location && (isYes(utterance) || isNo(utterance))) {
     sessions.remember(session, 'user', utterance);
@@ -2568,7 +2720,8 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
 
   if (session.complaint?.stage === 'DESCRIBE' && utterance.trim() && !picked) {
     session.complaint = null;
-    return finish(session, await logComplaint(session, utterance.trim()), fromVoice);
+    // "How much is…", "when do you open?", "where is my order?" after the complaint button: answered, not logged.
+    if (!plainQuestion(utterance)) return finish(session, await logComplaint(session, utterance.trim()), fromVoice);
   }
 
   if (!utterance.trim()) return finish(session, copy().unclearVoice, false);

@@ -32,6 +32,8 @@ const request = async (path, init = {}, timeoutMs = TIMEOUT_MS) => {
     // The website's own reason, when it gives one in a form a program can read ({ details: { code } }).
     error.code = body?.details?.code || null;
     error.details = body?.details && typeof body.details === 'object' && !Array.isArray(body.details) ? body.details : null;
+    // The whole answer, for an endpoint whose refusal is itself an answer (cancel-unpaid's 409 "not_cancellable").
+    error.body = body && typeof body === 'object' && !Array.isArray(body) ? body : null;
     throw error;
   }
   // "200" with a page that is not JSON (a host's "starting up" page) is an outage, not an answer.
@@ -172,3 +174,13 @@ export const orderFailure = (error) => {
 };
 
 export const trackOrder = (id) => request(`/orders/track/${id}`);
+
+/**
+ * Asks the website to cancel an order its customer has not paid (POST /orders/:id/cancel-unpaid). The website asks
+ * the payment gateway first and cancels only an order still waiting for its online payment, so a payment already
+ * made is never lost. Only the bot may call it (X-Support-Key, the website's WHATSAPP_BOT_KEY), and only with the
+ * phone the order was placed with. Answers { result: 'cancelled' | 'already_paid', paid, orderNumber, status, ... };
+ * 409 with result 'not_cancellable' is an answer too (error.body), any other failure throws.
+ */
+export const cancelUnpaid = (id, phone) =>
+  request(`/orders/${encodeURIComponent(id)}/cancel-unpaid`, { method: 'POST', headers: { 'X-Support-Key': config.support.key }, body: JSON.stringify({ phone: String(phone || '') }) });

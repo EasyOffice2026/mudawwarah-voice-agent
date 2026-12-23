@@ -36,6 +36,10 @@ export const config = {
   // Opening hours for a branch the website gives no weekly hours for, in Kuwait time, written like TEAM_HOURS
   // ("Sat-Thu 11:00-23:00, Fri 14:00-23:00"). Empty: such a branch counts as open.
   storeHours: process.env.STORE_HOURS || '',
+  // "Cancel my order" from WhatsApp: the bot asks the website to cancel an order that is not paid yet
+  // (POST /orders/:id/cancel-unpaid, with SUPPORT_INBOX_KEY). Off until the website has that endpoint: "true" turns
+  // it on. Off, a request to cancel goes to the team as a "talk to our team" request.
+  cancelUnpaid: process.env.CANCEL_UNPAID_ORDERS === 'true',
   // A server key for Google's Geocoding API: the area and street are then read from a shared pin (src/places.js).
   googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,

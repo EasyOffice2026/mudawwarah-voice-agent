@@ -319,4 +319,19 @@ export const recordComplaint = ({ phone, name, orderNumber, text, now = new Date
   return record;
 };
 
+/**
+ * More from the customer about a complaint already logged: kept on the same record (one ticket per problem).
+ * Returns the record, or null when there is no complaint with that reference.
+ */
+export const addToComplaint = (ref, text, now = new Date()) => {
+  const record = complaints.find((c) => c.ref === ref);
+  if (!record) return null;
+  record.followUps = [...(record.followUps || []), { text, at: now.toISOString() }];
+  writeJson(COMPLAINTS_FILE, complaints);
+  return record;
+};
+
+/** The customer's order that is still on its way: placed, not delivered and not cancelled. Newest first. */
+export const liveFor = (phone) => forPhone(phone).find((o) => !['DELIVERED', 'CANCELLED'].includes(o.status)) || null;
+
 export const listComplaints = () => [...complaints].reverse();

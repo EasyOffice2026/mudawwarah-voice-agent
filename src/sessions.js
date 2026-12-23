@@ -76,8 +76,11 @@ export const blank = (phone, waName) => ({
   closedNotice: null,
   // Delivery areas the customer has said yes to in this chat: never asked about again (flow.js, runAgent).
   confirmedZones: [],
-  // The last complaint logged in this chat: { ref, at }, so the customer is not asked to describe it again.
+  // The last complaint logged in this chat: { ref, at, text }, so the customer is not asked to describe it again,
+  // and more about it goes into the same ticket while it is open (flow.js, logComplaint). `at`: its last message.
   lastComplaint: null,
+  // "Do you want to cancel order N?" was asked: { orderId, orderNumber, askedSeq } (flow.js, cancelOrderReply).
+  cancelAsk: null,
   // When the customer last wrote: a message to them outside WhatsApp's 24-hour window is refused.
   lastInboundAt: null,
   // The customer asked for a person and the team was told: { at, remindedAt } (flow.js, handoffReply). Cleared when
@@ -102,6 +105,8 @@ const renewed = (existing, waName) => ({
   lastOrder: existing.lastOrder ?? null,
   // A request for a person outlives a quiet spell (the team may be away all night).
   handoff: existing.handoff ?? null,
+  // So is an open complaint: more about it after a quiet spell still goes into the same ticket.
+  lastComplaint: existing.lastComplaint ?? null,
 });
 
 export const get = (phone, waName) => {

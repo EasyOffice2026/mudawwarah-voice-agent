@@ -26,7 +26,9 @@ export const kuwaitMobile = (value) => {
 export const money = (value) => `${Number(value).toFixed(3)} KWD`;
 const round3 = (value) => Number(Number(value).toFixed(3));
 
-export const ACTIONS = ['none', 'show_cart', 'place_order', 'clear_cart', 'order_status', 'human', 'show_menu', 'browse_menu', 'payment_link', 'complaint', 'branch_location', 'delivery_areas', 'order_again', 'show_total'];
+export const ACTIONS = ['none', 'show_cart', 'place_order', 'clear_cart', 'order_status', 'human', 'show_menu', 'browse_menu', 'payment_link', 'complaint', 'branch_location', 'delivery_areas', 'order_again', 'show_total', 'cancel_order'];
+/** A complaint stays open this long after its last message: more about it goes into the same ticket (flow.js). */
+export const OPEN_COMPLAINT_MS = 12 * 3600 * 1000;
 export const ADDRESS_FIELDS = ['area', 'block', 'street', 'building'];
 
 const nullableString = { type: ['string', 'null'] };
@@ -34,7 +36,7 @@ const nullableString = { type: ['string', 'null'] };
 export const RESPONSE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['lang', 'reply', 'add', 'quote', 'remove', 'photos', 'customer', 'orderType', 'pickupBranch', 'locationBranch', 'paymentMethod', 'promoCode', 'requestedTime', 'action', 'complaint'],
+  required: ['lang', 'reply', 'add', 'quote', 'remove', 'photos', 'customer', 'orderType', 'pickupBranch', 'locationBranch', 'paymentMethod', 'promoCode', 'requestedTime', 'action', 'complaint', 'newProblem'],
   properties: {
     lang: { type: 'string', enum: ['en', 'ar'], description: 'Language the customer is using.' },
     reply: { type: 'string', description: 'What to say to the customer, in their language. Plain spoken text, 1-3 sentences.' },
@@ -113,6 +115,10 @@ export const RESPONSE_SCHEMA = {
     complaint: {
       type: ['string', 'null'],
       description: 'With action "complaint": the problem as the customer described it, in their words; null if they have not described it yet.',
+    },
+    newProblem: {
+      type: ['boolean', 'null'],
+      description: 'With action "complaint" while ORDER DRAFT lists an "open complaint": true only when this message is about a DIFFERENT problem from that one; false when it adds to it, repeats it or follows it up. null otherwise.',
     },
   },
 };
@@ -381,6 +387,39 @@ const ORDER_CLAIM = [
  */
 export const withoutOrderClaims = (reply) => withoutSentences(reply, (sentence) => !CONDITIONAL.test(sentence) && ORDER_CLAIM.some((p) => p.test(sentence)));
 
+// "I've cancelled it", "it has been cancelled", "تم إلغاء طلبك", "لغيت الطلب": only the cancel_order action cancels,
+// from the website's own answer. "Do you want me to cancel it?" is not a claim and stays.
+const CANCEL_CLAIM = [
+  /\b(?:i|we)(?:['’]ve| have| had)?\s+(?:now\s+|just\s+|already\s+|gone ahead and\s+)?cancell?ed\b/i,
+  /\b(?:has|have|had|is|was|got|been|now)\s+(?:been\s+|now\s+|already\s+|successfully\s+)*cancell?ed\b/i,
+  /\bcancell?ation\b[^.!?]{0,30}\b(?:done|complete|completed|confirmed|processed|successful)\b/i,
+  /\b(?:i|we)(?:['’]ll| will)\s+(?:refund|cancel)\b/i,
+  /(?:تم|راح)\s+(?:ال)?(?:إلغاء|الغاء|إلغائه|الغائه|كنسلة)|(?:ألغيت|الغيت|لغيت|ألغينا|الغينا|لغينا|كنسلت|كنسلنا)|(?:انلغى|انلغا|اتلغى|ملغي|ملغى)|(?:بنلغي|راح\s+نلغي|راح\s+ألغي|راح\s+الغي)/,
+];
+/**
+ * The model's reply without the sentences in which it says an order was or will be cancelled (or refunded). A
+ * customer told "cancelled" by the model would have a live order still on its way.
+ */
+export const withoutCancelClaims = (reply) => withoutSentences(reply, (sentence) => CANCEL_CLAIM.some((p) => p.test(sentence)));
+
+// What makes a message a complaint and not a plain question: something went wrong.
+const COMPLAINT_WORDS =
+  /\b(?:late|delay(?:ed)?|still (?:not|no|waiting)|not (?:arrived|here|come|received)|(?:hasn['’]?t|has not|didn['’]?t|did not|never) (?:arrive|arrived|come|came|get|got|receive|received)|cold|wrong|missing|forgot|rude|bad|terrible|awful|horrible|disgusting|spill(?:ed|t)?|burn(?:t|ed)|raw|sick|problem|issue|complain(?:t)?|refund|angry|disappointed|unacceptable|waiting (?:for )?(?:an|over|more than|\d+))\b|تأخر|تاخر|متأخر|متاخر|بارد|غلط|خطأ|خطا|ناقص|نسيتو|نسيتوا|نسيتون|مشكلة|مشكله|شكوى|شكوي|سيء|سيئ|زفت|محروق|استرجاع|ما\s*وصل|ماوصل|للحين|لين\s+الحين|ما\s*جا|ماجا|معفن|خايس/i;
+const HOURS_QUESTION =
+  /\b(?:opening hours|working hours|what time (?:do|does|are|is) (?:you|it|the \w+) (?:open|close)|when (?:do|does|are|will) (?:you|it|the \w+) (?:open|close)|are you (?:open|closed)|open (?:now|today|tomorrow)|hours)\b|متى\s+(?:تفتحون|تفتح|تسكرون|تسكر|تقفلون|يفتح)|الدوام|ساعات\s+(?:العمل|الدوام)|مفتوحين|فاتحين|تفتحون\s+الحين/i;
+const STATUS_QUESTION =
+  /\b(?:where(?:['’]s| is)\s+(?:my|the)\s+order|order status|status of (?:my|the) order|track(?:ing)? (?:my|the)? ?order|when will (?:my|the) order (?:arrive|come|be ready)|how long (?:for|until|till) (?:my|the) order)\b|وين\s+(?:طلبي|الطلب)|متى\s+(?:يوصل|بيوصل|راح\s+يوصل)\s*(?:طلبي|الطلب)?|حالة\s+(?:طلبي|الطلب)|تتبع\s+(?:طلبي|الطلب)/i;
+export const asksHours = (text) => HOURS_QUESTION.test(String(text || ''));
+export const asksStatus = (text) => STATUS_QUESTION.test(String(text || ''));
+/**
+ * A plain question about a price, the total, the opening hours or where the order is, with nothing in it saying
+ * something went wrong. Such a message never becomes a complaint ticket, whatever the model made of it.
+ */
+export const plainQuestion = (text) => {
+  const said = String(text || '');
+  return !COMPLAINT_WORDS.test(said) && (asksPrice(said) || asksTotal(said) || asksHours(said) || asksStatus(said));
+};
+
 /** Whether a reply says we do not deliver somewhere. Only used to ask the model again; it decides nothing. */
 export const deniesDelivery = (reply) =>
   /\b(?:do not|don['’]?t|cannot|can['’]?t|unable to|not able to|no longer)\s+(?:\w+\s+){0,2}deliver|\b(?:outside|not (?:in|within|part of|covered|among))\b.{0,30}\b(?:deliver|area|zone)|\bno delivery\b/i.test(String(reply || '')) ||
@@ -515,6 +554,7 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
     session.paymentMethod && `payment: ${session.paymentMethod}`,
     session.location && 'map pin: shared',
     session.requestedTime && `requested time: ${session.requestedTime}`,
+    session.lastComplaint && Date.now() - session.lastComplaint.at < OPEN_COMPLAINT_MS && `open complaint: ${session.lastComplaint.ref}${session.lastComplaint.text ? ` ("${session.lastComplaint.text}")` : ''}`,
     session.orderType === 'PICKUP' && chosenBranch && `pickup branch: ${chosenBranch.nameEn}`,
     zone && `delivery area: ${zone.nameEn} (served by ${zone.branch?.nameEn || 'a branch'})`,
   ].filter(Boolean);
@@ -563,8 +603,9 @@ COMPLETING THE ORDER
 - "branch_location" when they ask where a branch is, for its location, map, Google pin or directions. Put that branch's number in "locationBranch" (null if they did not say which). The system sends the location itself, so your reply is one short lead-in; never write an address, link or coordinates yourself.
 - Never say you are sending something (a location, a photo, a link, a file, a menu) unless one of these actions sends it.
 - "payment_link" when they ask for the payment link, to pay online or by KNET/card/Apple Pay, or just say "link"/"رابط". The system sends a link for the exact order amount; never write a link or an amount yourself.
-- "complaint" when they complain or report a problem (late, wrong or missing item, cold food, rude driver…). Put their description in "complaint"; if they have not said what went wrong yet, leave it null and the system asks. Be apologetic and brief; the system gives them a reference number.
-- With any of these actions (show_menu, browse_menu, branch_location, delivery_areas, payment_link, complaint, order_status, show_cart, human, order_again) the system adds its own message right after your reply. So your reply is ONE short lead-in that fits it, e.g. "حاضر، تفضل" / "Sure, here you go" or a one-line apology. Never ask for an order number (the system finds their latest order), never ask them to describe a complaint they already described, and never say you will handle something yourself that the system passes to the team.
+- "complaint" when they complain or report a problem (late, wrong or missing item, cold food, rude driver…). Put their description in "complaint"; if they have not said what went wrong yet, leave it null and the system asks. Be apologetic and brief; the system gives them a reference number. A plain question about prices, the total, opening hours or where the order is, is NEVER a complaint (use show_total, order_status or answer it). With an "open complaint" in ORDER DRAFT, more about the same problem goes into that complaint: set "newProblem" false; true only for a different problem.
+- CANCEL: when they want to cancel an order they already placed ("cancel my order", "ألغ طلبي", "أبي ألغي الطلب", "كنسل الطلب"), set action "cancel_order". The system checks the order in the live system and asks them to confirm. Never say an order is cancelled or will be cancelled, never promise a refund: only the system cancels. For items in the cart that were not ordered yet, use "clear_cart" or "remove" instead.
+- With any of these actions (show_menu, browse_menu, branch_location, delivery_areas, payment_link, complaint, order_status, show_cart, human, order_again, cancel_order) the system adds its own message right after your reply. So your reply is ONE short lead-in that fits it, e.g. "حاضر، تفضل" / "Sure, here you go" or a one-line apology. Never ask for an order number (the system finds their latest order), never ask them to describe a complaint they already described, and never say you will handle something yourself that the system passes to the team.
 - "[Sent a cart from the WhatsApp catalogue: …]", "[Sent a cart from the menu page: …]" or "[Picked in the WhatsApp order form: …]" means the customer chose items and quantities on a WhatsApp screen and sent them. Those items are ALREADY in CURRENT CART: never put them in "add". Thank them in one short sentence, then ask for what is still missing; if nothing is missing, set "place_order".
 - Always use "payment_link" when they ask for the link, even if no order is placed yet; the system knows what to do.
 ${isOpen ? '' : `- The restaurant is CLOSED now (hours: ${hours}). Take items into the cart if they like, but explain the order can only be placed during working hours.\n`}
