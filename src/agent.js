@@ -26,7 +26,7 @@ export const kuwaitMobile = (value) => {
 export const money = (value) => `${Number(value).toFixed(3)} KWD`;
 const round3 = (value) => Number(Number(value).toFixed(3));
 
-export const ACTIONS = ['none', 'show_cart', 'place_order', 'clear_cart', 'order_status', 'human', 'show_menu', 'browse_menu', 'payment_link', 'complaint', 'branch_location', 'delivery_areas', 'order_again'];
+export const ACTIONS = ['none', 'show_cart', 'place_order', 'clear_cart', 'order_status', 'human', 'show_menu', 'browse_menu', 'payment_link', 'complaint', 'branch_location', 'delivery_areas', 'order_again', 'show_total'];
 export const ADDRESS_FIELDS = ['area', 'block', 'street', 'building'];
 
 const nullableString = { type: ['string', 'null'] };
@@ -34,7 +34,7 @@ const nullableString = { type: ['string', 'null'] };
 export const RESPONSE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['lang', 'reply', 'add', 'remove', 'photos', 'customer', 'orderType', 'pickupBranch', 'locationBranch', 'paymentMethod', 'promoCode', 'action', 'complaint'],
+  required: ['lang', 'reply', 'add', 'quote', 'remove', 'photos', 'customer', 'orderType', 'pickupBranch', 'locationBranch', 'paymentMethod', 'promoCode', 'requestedTime', 'action', 'complaint'],
   properties: {
     lang: { type: 'string', enum: ['en', 'ar'], description: 'Language the customer is using.' },
     reply: { type: 'string', description: 'What to say to the customer, in their language. Plain spoken text, 1-3 sentences.' },
@@ -49,6 +49,20 @@ export const RESPONSE_SCHEMA = {
           item: { type: 'integer', description: 'Catalogue number.' },
           quantity: { type: 'integer', description: 'TOTAL quantity wanted of this item with these options. Repeating an item already in the cart updates its quantity; 0 takes it off.' },
           options: { type: 'array', items: { type: 'string' }, description: 'Option codes like "3a".' },
+        },
+      },
+    },
+    quote: {
+      type: 'array',
+      description: 'Items whose price the customer asks about in this message ("how much is 20 falafel", "بكم الشاورما"), with the quantity they said (1 when none). Never also in "add". The system states the price and the sum right after your reply.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['item', 'quantity', 'options'],
+        properties: {
+          item: { type: 'integer', description: 'Catalogue number.' },
+          quantity: { type: 'integer' },
+          options: { type: 'array', items: { type: 'string' }, description: 'Option codes they named, like "3a".' },
         },
       },
     },
@@ -90,6 +104,10 @@ export const RESPONSE_SCHEMA = {
     promoCode: {
       type: ['string', 'null'],
       description: 'A promo, discount or voucher code the customer gave in this message (the code from OFFERS when it matches one, else as they said it); the word REMOVE when they ask to take their code off; null otherwise.',
+    },
+    requestedTime: {
+      type: ['string', 'null'],
+      description: 'When the customer asks for the order at a later time in this message ("at 5", "الساعة 9 بالليل", "tomorrow at 1pm"): that time as HH:MM on a 24-hour clock, Kuwait time; the word NOW when they take back an earlier time ("as soon as possible"); null otherwise.',
     },
     action: { type: 'string', enum: ACTIONS },
     complaint: {
@@ -208,6 +226,131 @@ const withoutSentences = (reply, drop) => {
 };
 
 export const withoutTotals = (reply) => withoutSentences(reply, (sentence) => TOTAL_WORD.test(sentence) && AMOUNT.test(sentence));
+
+const KUWAIT_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+/** The day and time in Kuwait (UTC+3), for the prompt: "Tuesday 16:05". */
+export const kuwaitNow = (now = new Date()) => {
+  const local = new Date(now.getTime() + 3 * 3600 * 1000);
+  return `${KUWAIT_DAYS[local.getUTCDay()]} ${String(local.getUTCHours()).padStart(2, '0')}:${String(local.getUTCMinutes()).padStart(2, '0')}`;
+};
+
+/** "How much is 20 falafel", "what's the price", "بكم الشاورما", "كم سعر", "كم يكلف": a question about a price. */
+export const asksPrice = (text) =>
+  /\b(?:how much|price|prices|cost|costs|priced)\b|بكم|بچم|كم\s+(?:سعر|حق|يكلف|تكلف|قيمة|ثمن)|كم\s+(?:ال)?(?:سعر|حقه|حقها)|(?:^|\s)(?:ال)?سعر|شكثر|بكثر/i.test(String(text || ''));
+
+/** "What's the total", "total with delivery", "how much altogether", "كم الحساب", "كم المجموع": a question about the total. */
+export const asksTotal = (text) =>
+  /\b(?:total|altogether|in all|grand total|how much (?:is|will) (?:it|that|everything|my order|the order)(?: (?:be|come to|cost))?)\b|كم\s+(?:ال)?(?:حساب|مجموع|اجمالي|إجمالي|المبلغ)|(?:ال)?(?:مجموع|اجمالي|إجمالي)\s+(?:مع|بال)\s*التوصيل|الحساب\s+(?:مع|كامل|كله)|كم\s+يصير|كم\s+صار/i.test(String(text || ''));
+
+const ARABIC_DIGITS = /[٠-٩]/g;
+// An amount of money in a sentence: a number with a currency word next to it, or a price written with three
+// decimals ("1.500"). Plain numbers (quantities, blocks, times) are not amounts.
+const MONEY = /(\d+(?:[.,٫]\d{1,3})?)\s*(kwd|kd|k\.d\.?|dinars?|fils|د\.ك|دينار|دنانير|فلس)|(?:kwd|kd)\s*(\d+(?:[.,٫]\d{1,3})?)|\b(\d+[.,٫]\d{3})\b/gi;
+/** The amounts of money a sentence states, in KWD (250 fils = 0.250). */
+export const amountsIn = (sentence) => {
+  const text = String(sentence || '').replace(ARABIC_DIGITS, (d) => String(d.charCodeAt(0) - 0x0660));
+  const found = [];
+  for (const match of text.matchAll(MONEY)) {
+    const raw = (match[1] || match[3] || match[4] || '').replace(/[,٫]/, '.');
+    const value = Number(raw);
+    if (!Number.isFinite(value)) continue;
+    found.push(/fils|فلس/i.test(match[2] || '') ? value / 1000 : value);
+  }
+  return found;
+};
+
+/** An item's price alone and with each of its options (`each`), and each option's own extra price (`extras`). */
+const unitsOf = (entries) => {
+  const each = [];
+  const extras = [];
+  for (const { item, options } of entries) {
+    const price = Number(item.price);
+    if (!Number.isFinite(price)) continue;
+    each.push(round3(price));
+    for (const option of options || []) {
+      const more = Number(option.extraPrice || 0);
+      if (!Number.isFinite(more) || more <= 0) continue;
+      extras.push(round3(more));
+      each.push(round3(price + more));
+    }
+  }
+  return { each, extras };
+};
+
+/**
+ * The amounts a sentence of the model's may state. A sentence that names items: their prices (alone or with an
+ * option) times 1 to 100, an option's extra price, and the order's own figures (`order`: the cart's subtotal and
+ * total, the delivery fee). One that names none: any item's price once, and also the restaurant's terms (`terms`:
+ * fees, minimums, promo values).
+ */
+export const knownAmounts = (catalogue, { order = [], terms = [] } = {}, named = null) => {
+  const { each, extras } = unitsOf(named?.length ? named : catalogue?.items || []);
+  const figures = named?.length ? order : [...order, ...terms];
+  const all = new Set([...figures, ...extras].map(Number).filter(Number.isFinite).map(round3));
+  for (const unit of each) for (let k = 1; k <= (named?.length ? 100 : 1); k += 1) all.add(round3(unit * k));
+  return [...all];
+};
+
+/** The catalogue items a sentence names (at most `limit`), for the price line put in place of a wrong one. */
+export const itemsNamedIn = (sentence, catalogue, limit = 3) => {
+  const said = saidWords(sentence);
+  return (catalogue?.items || []).filter((entry) => names(said, entry.item)).slice(0, limit);
+};
+
+/**
+ * The model's reply without the sentences that state an amount the menu and the order do not give: a wrong price
+ * ("falafel is 0.250" for 0.300) or a sum of its own ("20 would be 5.000"). Returns { text, removed, dropped } with
+ * the sentences taken out, so the caller can put the system's own figures in their place.
+ */
+export const withoutWrongPrices = (reply, catalogue, figures = {}) => {
+  const dropped = [];
+  const result = withoutSentences(reply, (sentence) => {
+    const amounts = amountsIn(sentence);
+    if (!amounts.length) return false;
+    const allowed = knownAmounts(catalogue, figures, itemsNamedIn(sentence, catalogue, Infinity));
+    const wrong = amounts.some((amount) => !allowed.some((value) => Math.abs(value - amount) <= 0.0005));
+    if (wrong) dropped.push(sentence);
+    return wrong;
+  });
+  return { ...result, dropped };
+};
+
+// Questions for what is already known: the model asked a customer for the area twice. Only a question (a sentence
+// with a question mark) is taken out; "Delivery to Salmiya is 0.750" stays.
+const ASKS = {
+  area: /\b(?:which|what(?:'s| is)?(?: your)?|your)\s+(?:area|location|neighbou?rhood)\b|منطقتك|أي منطقة|اي منطقة|وين منطقتك|المنطقة\s*[؟?]|في أي منطقة|بأي منطقة/i,
+  block: /\bblock\b|قطعة|القطعة/i,
+  street: /\bstreet\b|شارع|الشارع/i,
+  building: /\b(?:building|house|home)\s*(?:number|no\.?)?\b|رقم\s+(?:البيت|المنزل|البناية|العمارة)|المنزل|البيت/i,
+  name: /\byour name\b|اسمك|الاسم/i,
+  orderType: /\b(?:delivery or pickup|pickup or delivery|deliver(?:ed)? or (?:pick|collect))\b|توصيل\s+(?:ولا|أو|او)\s+(?:استلام|تستلم)|(?:استلام|تستلم)\s+(?:ولا|أو|او)\s+توصيل/i,
+  branch: /\bwhich branch\b|أي فرع|اي فرع|من أي فرع|من اي فرع/i,
+  problem: /\b(?:what (?:went wrong|happened|is the problem|was the problem|seems to be the problem)|describe (?:the|your) (?:problem|issue)|tell me (?:more )?about the (?:problem|issue))\b|شنو\s+(?:المشكلة|المشكله|صار)|شصار|وش\s+(?:المشكلة|صار)|وصف\s+(?:لي\s+)?المشكلة|اشرح\s+(?:لي\s+)?المشكلة/i,
+};
+/**
+ * The model's reply without the questions that ask for something this chat already knows: `known` is a list of
+ * 'area', 'block', 'street', 'building', 'name', 'orderType', 'branch', 'problem'. Returns { text, removed }.
+ */
+export const withoutKnownAsks = (reply, known) =>
+  withoutSentences(reply, (sentence) => /[?؟]/.test(sentence) && known.some((field) => ASKS[field]?.test(sentence)));
+
+/**
+ * What items cost: one line each, the quantity times today's price ("20 × Falafel: 20 × 0.250 KWD = 5.000 KWD"),
+ * and their sum when there are several. `lines` are { entry, quantity, options } with the chosen options.
+ */
+export const quoteText = (lines, lang = 'en') => {
+  const name = (o) => (lang === 'ar' && o.nameAr ? o.nameAr : o.nameEn);
+  let sum = 0;
+  const rows = lines.map(({ entry, quantity, options = [] }) => {
+    const unit = round3(Number(entry.item.price) + options.reduce((total, o) => total + Number(o.extraPrice || 0), 0));
+    const total = round3(unit * quantity);
+    sum = round3(sum + total);
+    const label = `${name(entry.item)}${options.length ? ` (${options.map(name).join(', ')})` : ''}`;
+    return quantity > 1 ? `${quantity} × ${label}: ${quantity} × ${money(unit)} = ${money(total)}` : `${label}: ${money(unit)}`;
+  });
+  if (lines.length > 1) rows.push(lang === 'ar' ? `المجموع: ${money(sum)}` : `Together: ${money(sum)}`);
+  return { text: rows.join('\n'), sum };
+};
 
 // "We will call you", "our team will get back to you", "بنتصل عليك", "بيردون عليك": promises only staff can keep.
 const STAFF_PROMISE = [
@@ -371,6 +514,7 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
     session.orderType && `order type: ${session.orderType}`,
     session.paymentMethod && `payment: ${session.paymentMethod}`,
     session.location && 'map pin: shared',
+    session.requestedTime && `requested time: ${session.requestedTime}`,
     session.orderType === 'PICKUP' && chosenBranch && `pickup branch: ${chosenBranch.nameEn}`,
     zone && `delivery area: ${zone.nameEn} (served by ${zone.branch?.nameEn || 'a branch'})`,
   ].filter(Boolean);
@@ -394,6 +538,10 @@ SELLING
 - Sell only from the CATALOGUE below. If something is not on it, say so and offer the closest item.
 - Suggest at most one relevant extra per turn (a popular item, a drink or a side) when it fits naturally; never pushy, never repeat a declined suggestion. An extra is always another CATALOGUE item by name, never a sauce, topping or add-on that is not listed, and never a question the customer must answer before the item is added.
 - Add items with "add" only when the customer clearly asked for them. A question about an item (its price, what is in it) is not an order: after answering it, the item goes in "add" only once the customer says yes to it or orders it by name, never together with something else they order later. If an item has a REQUIRED option group the customer did not specify, do NOT add it — ask which option they want and list the choices briefly. Only ask about a REQUIRED group of that exact item; never ask about optional groups (add them only when the customer names them), and never take options from a neighbouring item or invent sizes, flavours or spice levels. An item with no REQUIRED line directly under its own number is added straight away. If they ask for an option the item does not have (e.g. a sauce), add the item and say in a few words that this option is not available for it. Quantities 1-20.
+- PRICES FIRST: when the customer asks what something costs ("how much is 20 falafel", "بكم", "كم سعر", "price of"), put the item and the quantity in "quote" and NOT in "add": the system answers with the exact price and sum, and asks whether to add it. A new item is added only after its price was shown: when it was not, the system shows the price and asks first, so never say an item was added unless it was in CURRENT CART already. Never write a price, a sum or a total yourself; the system states every amount.
+- TOTAL: when the customer asks for the total, "the total with delivery", "كم الحساب" or "كم المجموع", set action "show_total": the system works it out from the cart with the delivery fee of their area (and asks for the area when it is not known). Never state a total yourself.
+- TIME: when the customer wants the order at a later time ("at 5:00", "الساعة 9"), put it in "requestedTime" (HH:MM, 24-hour, Kuwait time). The system shows it in the order summary and sends it to the kitchen. If the branch is closed now, the system says when it opens and offers to send them their order to confirm at opening; never promise a time yourself.
+- KNOWN DETAILS: never ask again for anything listed in ORDER DRAFT (area, block, street, building, branch, name, delivery or pickup), and never ask a customer to describe a problem they already described in this chat.
 - Use catalogue numbers and option codes; never state a price that is not in the catalogue. After adding, say in a few words what was added, then ask if they want anything else or to complete the order. Never work out or state a subtotal, a total or any sum of prices yourself: whenever the cart changes, the system shows the cart and its subtotal right after your reply, and the order summary shows the total. If they ask what their total is, use "show_cart". Say it as done ("I added 2 Karak"), never "I can add" or "I will add": an item in "add" is in the cart at once.
 - "remove" takes cart line numbers from CURRENT CART.
 - You CAN show photos: put up to 3 catalogue numbers in "photos" when the customer asks to see items, asks for pictures, or asks what something looks like. The photos arrive with the item name and price, so keep your reply short. Never say you cannot show pictures.
@@ -421,7 +569,7 @@ COMPLETING THE ORDER
 - Always use "payment_link" when they ask for the link, even if no order is placed yet; the system knows what to do.
 ${isOpen ? '' : `- The restaurant is CLOSED now (hours: ${hours}). Take items into the cart if they like, but explain the order can only be placed during working hours.\n`}
 RESTAURANT
-- Working hours: ${hours}. Delivery fee: ${money(settings.deliveryFee || 0)}. Minimum order: ${money(settings.minimumOrder || 0)}.${Number(settings.serviceChargePercent) > 0 ? ` Service charge: ${settings.serviceChargePercent}%.` : ''}
+- Time now in Kuwait: ${kuwaitNow()}. Working hours: ${hours}. Delivery fee: ${money(settings.deliveryFee || 0)}. Minimum order: ${money(settings.minimumOrder || 0)}.${Number(settings.serviceChargePercent) > 0 ? ` Service charge: ${settings.serviceChargePercent}%.` : ''}
 ${pickupBranches}${deliveryAreas}${offers}
 CURRENT CART
 ${describeCart(session.cart, catalogue)}

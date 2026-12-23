@@ -13,6 +13,9 @@ process.env.ORDER_POLL_SECONDS = '0';
 // The same goes for every live setting that changes behaviour: tests switch these on themselves when they need them.
 process.env.DATA_DIR = '';
 process.env.MENU_PAGE = 'false';
+// Older tests add items at once; the price-first rule (flow.js, priceGate) is switched on by the tests about it.
+process.env.PRICE_BEFORE_ADD = 'false';
+process.env.STORE_HOURS = '';
 for (const key of ['SUPPORT_INBOX_KEY', 'GOOGLE_MAPS_API_KEY', 'PIN_REPLACES_ADDRESS', 'WHATSAPP_CATALOG_ID', 'WHATSAPP_CATALOG_TOKEN', 'WHATSAPP_ORDER_FLOW_ID', 'WHATSAPP_ORDER_FLOW_MODE', 'WHATSAPP_BUSINESS_ACCOUNT_ID', 'WHATSAPP_APP_SECRET']) {
   process.env[key] ??= '';
 }

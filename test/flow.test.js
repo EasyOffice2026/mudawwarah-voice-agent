@@ -879,7 +879,10 @@ test('a closed zone branch and the zone minimum are enforced before anything is 
   Object.assign(sessions.get(PHONE), deliverySession('Jahra'));
   modelTurns.push(turn('en', 'ok', { action: 'place_order' }));
   await handleInbound({ phone: PHONE, text: 'place it' });
-  assert.equal(sentTexts(calls).at(-1).text, 'The branch that delivers to Jahra is closed right now and opens at 13:00. You can order for later once it opens.');
+  // With the offer to keep the order and send it to the customer to confirm at opening (its buttons).
+  const closedReply = sentMessages(calls).at(-1);
+  assert.match(closedReply.text, /^The branch that delivers to Jahra is closed right now and opens at 13:00\. You can order for later once it opens\.\n\nI can keep your order and send it to you to confirm as soon as we open \((today|tomorrow) at 13:00\)\./);
+  assert.deepEqual(closedReply.body.interactive.action.buttons.map((b) => b.reply.id), ['schedule:open', 'schedule:no']);
 
   zones = [ZONE('Jahra', 'الجهراء', { minimumOrder: 5 })];
   mdawra.clearCache();
@@ -2154,8 +2157,13 @@ test('the subtotal the customer reads is worked out from the cart, whatever sum 
 
     // A sum the model offers without a change to the cart is replaced by the real one too.
     modelTurns.push(turn('en', 'Your total is 9.999 KWD so far. Shall I complete the order?'));
-    await handleInbound({ phone: PHONE, text: 'how much is that' });
+    await handleInbound({ phone: PHONE, text: 'is that all fine' });
     assert.equal(lastTo().text, 'Shall I complete the order?\n\nIn your cart now: 2 × Super MIX, 2 × Pepsi, 1 × Chicken fillet\nSubtotal: 2.250 KWD');
+    // Asked for the total, the system works it out itself (here it first needs delivery or pickup).
+    modelTurns.push(turn('en', 'Your total is 9.999 KWD so far.'));
+    await handleInbound({ phone: PHONE, text: 'how much is that' });
+    assert.match(lastTo().text, /Subtotal: 2\.250 KWD\n\nIs it for delivery or pickup\?/);
+    assert.doesNotMatch(lastTo().text, /9\.999/);
 
     // Arabic, with the amount in words.
     modelTurns.push(turn('ar', 'شلت البيبسي. المجموع صار دينارين وخمسين فلس. تبي شي ثاني؟', { remove: [2] }));

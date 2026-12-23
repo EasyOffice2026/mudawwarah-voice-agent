@@ -63,6 +63,23 @@ export const blank = (phone, waName) => ({
   lastOrder: null,
   // "Order again" asked whether to use last time's address or branch: { orderId, askedSeq } (flow.js).
   again: null,
+  // Catalogue item ids whose price this chat has shown (a quote, a menu, a list, a photo): an item is added to the
+  // cart only after its price was shown (flow.js, priceGate). `pendingAdd`: { lines, askedSeq } waiting for a yes.
+  pricesShown: [],
+  pendingAdd: null,
+  // A time the customer asked for ("at 5:00"): HH:MM in Kuwait time and the moment it stands for (flow.js).
+  requestedTime: null,
+  requestedAt: null,
+  // While closed: { at } is when the kept order is sent to the customer to confirm (flow.js, scheduledOnce).
+  scheduled: null,
+  // What was last said about the branch being closed, so it is said once per closing (flow.js, closedNotice).
+  closedNotice: null,
+  // Delivery areas the customer has said yes to in this chat: never asked about again (flow.js, runAgent).
+  confirmedZones: [],
+  // The last complaint logged in this chat: { ref, at }, so the customer is not asked to describe it again.
+  lastComplaint: null,
+  // When the customer last wrote: a message to them outside WhatsApp's 24-hour window is refused.
+  lastInboundAt: null,
   // The customer asked for a person and the team was told: { at, remindedAt } (flow.js, handoffReply). Cleared when
   // staff answer from the inbox.
   handoff: null,
@@ -70,7 +87,9 @@ export const blank = (phone, waName) => ({
   updatedAt: Date.now(),
 });
 
-const isExpired = (session) => Date.now() - session.updatedAt > config.whatsapp.sessionTtlMinutes * 60 * 1000;
+// A kept order waiting to be sent at opening (`scheduled`) keeps its conversation until then.
+const isExpired = (session) =>
+  Date.now() - session.updatedAt > config.whatsapp.sessionTtlMinutes * 60 * 1000 && !(session.scheduled && session.scheduled.at + 3600 * 1000 > Date.now());
 
 /** What is kept of a conversation that went quiet: who the customer is and their last order, not the chat or the cart. */
 const renewed = (existing, waName) => ({
@@ -145,8 +164,16 @@ export const resetOrder = (session) => {
   session.review = null;
   session.areaCheck = null;
   session.again = null;
+  session.pendingAdd = null;
+  session.requestedTime = null;
+  session.requestedAt = null;
+  session.scheduled = null;
+  session.closedNotice = null;
   return save(session);
 };
+
+/** Every stored conversation (the worker that sends kept orders at opening). */
+export const all = () => [...store.values()];
 
 /** The stored conversation exactly as it is, without renewing an expired one (diagnostics and tests). */
 export const peek = (phone) => store.get(phone) || null;

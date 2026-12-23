@@ -63,11 +63,23 @@ const promoLine = (lang, promo, pricing, orderType) => {
 const feeLine = (lang, promo, pricing) => (pricing.freeDelivery && promo ? WORDS[lang].freeFee(promo.code) : WORDS[lang].fee(pricing.deliveryFee));
 const chargeLines = (lang, pricing) => [pricing.serviceCharge > 0 ? WORDS[lang].service(pricing.serviceCharge) : null, pricing.tax > 0 ? WORDS[lang].tax(pricing.tax) : null];
 
+/** The cart, then what is added to it, then the total: the order summary's money lines, for "what is my total". */
+const totalLines = (lang, { cart, pricing, promo = null, orderType, area = null }) =>
+  [
+    cart,
+    promoLine(lang, promo, pricing, orderType),
+    orderType === 'PICKUP' ? null : `${feeLine(lang, promo, pricing)}${area ? ` (${area})` : ''}`,
+    ...chargeLines(lang, pricing),
+    WORDS[lang].total(pricing.total),
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+
 // "Call us" lines for when nobody on the team is alerted on WhatsApp (no team number is set): the customer must not
 // be told that someone will get back to them here. `contact` is the restaurant's phone from its website settings.
 const dictionary = {
   en: {
-    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, onlineWays, paymentRefused, hasPin, branch }) =>
+    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, onlineWays, paymentRefused, hasPin, branch, requested = null }) =>
       [
         'Please check your order:',
         cart,
@@ -78,6 +90,7 @@ const dictionary = {
             : 'Pickup from the restaurant'
           : `${feeLine('en', promo, pricing)}\nDeliver to: ${addressLine(c, 'en')}${hasPin ? (c.block && c.building ? ' (map pin received)' : ' (the driver follows your map pin)') : ''}`,
         ...chargeLines('en', pricing),
+        requested ? `Requested time: ${requested}` : null,
         c.notes ? WORDS.en.notes(c.notes) : null,
         paymentLine('en', paymentMethod, orderType, paymentRefused, onlineWays),
         WORDS.en.total(pricing.total),
@@ -262,6 +275,31 @@ const dictionary = {
     cartCleared: 'Your cart is empty now. What would you like?',
     cartIntro: 'Here is your cart:',
     cartEmpty: 'Your cart is empty. What would you like to order?',
+    // Prices first (flow.js, priceGate): what an item costs before it goes into the cart.
+    addAsk: (many) => (many ? 'Shall I add them to your cart?' : 'Shall I add it to your cart?'),
+    addYesButton: 'Yes, add it',
+    addNoButton: 'No, thanks',
+    notAddedOk: 'Okay, I have not added it. Anything else?',
+    anythingElse: 'Anything else, or shall I complete your order?',
+    // "What is my total": the system's own sum, with the delivery fee of the customer's area.
+    totalText: (parts) => `Your total:\n${totalLines('en', parts)}`,
+    totalNeedsArea: (cart) => `${cart}\n\nThe delivery fee depends on your area. Which area are you in? Then I will give you the full total with delivery.`,
+    totalNeedsBlock: (cart, area) => `${cart}\n\nIn ${area} the delivery fee depends on the block. Which block are you in? Then I will give you the full total with delivery.`,
+    totalNeedsType: (cart) => `${cart}\n\nIs it for delivery or pickup? For delivery, the fee of your area is added to the total.`,
+    // Opening hours (flow.js, closedState): said before the order is taken, with the offer to send it at opening.
+    closedNow: (opens) => `We are closed right now${opens ? ` and open again ${opens}` : ''}.${opens ? ' I can keep your order and send it to you to confirm as soon as we open. You can also tell me a time you want it.' : ''}`,
+    scheduleOffer: (opens) => `I can keep your order and send it to you to confirm as soon as we open (${opens}). You can also tell me a time you want it.`,
+    scheduleButton: 'Send at opening',
+    scheduleNoButton: 'No, thanks',
+    scheduled: (opens) => `Done: your order is kept, and I will send it to you to confirm ${opens}. Nothing is placed before you confirm.`,
+    scheduleDeclined: 'Okay. Your cart is kept: you can order any time we are open.',
+    scheduleOpenNow: 'We are open now, so you can order right away.',
+    scheduledReady: 'We are open now! Here is the order you asked me to keep:',
+    requestedNoted: (when) => `Noted: you want it ${when}. It will be on your order summary and sent to the kitchen with the order.`,
+    requestedClosed: (time, opens) => `We are closed at ${time}${opens ? `; we open ${opens}` : ''}. Please choose a time when we are open.`,
+    requestedCleared: 'Okay, as soon as possible then.',
+    requestedPassed: 'The time you asked for has passed, so the order is for as soon as possible now.',
+    complaintAlready: (ref) => `Your complaint is already with our team under reference ${ref}. If something else went wrong, tell me what happened.`,
     // "Order again" (flow.js, orderAgainReply): the last order rebuilt from today's menu, never placed without a yes.
     againRow: (n) => ({ id: 'menu:again', title: 'Order again', description: n ? `Repeat your last order ${n}` : 'Repeat your last order' }),
     noPastOrder: (n = null) =>
@@ -302,7 +340,7 @@ const dictionary = {
     kitchenFeedback: (n, rating, comment) => `Feedback for order ${n}: ${rating}/5${comment ? ` — "${comment}"` : ''}`,
   },
   ar: {
-    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, onlineWays, paymentRefused, hasPin, branch }) =>
+    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, onlineWays, paymentRefused, hasPin, branch, requested = null }) =>
       [
         'راجع طلبك لو سمحت:',
         cart,
@@ -313,6 +351,7 @@ const dictionary = {
             : 'استلام من المطعم'
           : `${feeLine('ar', promo, pricing)}\nالتوصيل إلى: ${addressLine(c, 'ar')}${hasPin ? (c.block && c.building ? ' (وصلني الموقع على الخريطة)' : ' (السايق يمشي على موقعك بالخريطة)') : ''}`,
         ...chargeLines('ar', pricing),
+        requested ? `الوقت المطلوب: ${requested}` : null,
         c.notes ? WORDS.ar.notes(c.notes) : null,
         paymentLine('ar', paymentMethod, orderType, paymentRefused, onlineWays),
         WORDS.ar.total(pricing.total),
@@ -479,6 +518,28 @@ const dictionary = {
     cartCleared: 'السلة فاضية الحين. شنو تبي تطلب؟',
     cartIntro: 'هذي سلتك:',
     cartEmpty: 'سلتك فاضية. شنو تحب تطلب؟',
+    addAsk: (many) => (many ? 'أضيفهم لسلتك؟' : 'أضيفه لسلتك؟'),
+    addYesButton: 'إي، ضيفه',
+    addNoButton: 'لا، شكراً',
+    notAddedOk: 'تمام، ما ضفته. تبي شي ثاني؟',
+    anythingElse: 'تبي شي ثاني ولا أكمل لك الطلب؟',
+    totalText: (parts) => `حسابك:\n${totalLines('ar', parts)}`,
+    totalNeedsArea: (cart) => `${cart}\n\nرسوم التوصيل تعتمد على منطقتك. بأي منطقة أنت؟ وأقول لك الحساب كامل مع التوصيل.`,
+    totalNeedsBlock: (cart, area) => `${cart}\n\nفي ${area} رسوم التوصيل تعتمد على القطعة. أي قطعة؟ وأقول لك الحساب كامل مع التوصيل.`,
+    totalNeedsType: (cart) => `${cart}\n\nتبيه توصيل ولا استلام من الفرع؟ للتوصيل تنضاف رسوم منطقتك على الحساب.`,
+    closedNow: (opens) => `إحنا مسكرين الحين${opens ? ` ونفتح ${opens}` : ''}.${opens ? ' أقدر أحفظ لك طلبك وأرسله لك تأكده أول ما نفتح. وتقدر تقول لي الوقت اللي تبيه فيه.' : ''}`,
+    scheduleOffer: (opens) => `أقدر أحفظ لك طلبك وأرسله لك تأكده أول ما نفتح (${opens}). وتقدر تقول لي الوقت اللي تبيه فيه.`,
+    scheduleButton: 'أرسله أول ما تفتحون',
+    scheduleNoButton: 'لا، شكراً',
+    scheduled: (opens) => `تم: حفظت طلبك، وبرسله لك تأكده ${opens}. ما راح ينرسل الطلب قبل ما تأكده.`,
+    scheduleDeclined: 'تمام. سلتك محفوظة: تقدر تطلب أي وقت وإحنا فاتحين.',
+    scheduleOpenNow: 'إحنا فاتحين الحين، تقدر تطلب على طول.',
+    scheduledReady: 'فتحنا! هذا الطلب اللي طلبت مني أحفظه:',
+    requestedNoted: (when) => `تم: تبيه ${when}. بيكون بملخص طلبك وينرسل للمطبخ مع الطلب.`,
+    requestedClosed: (time, opens) => `إحنا مسكرين الساعة ${time}${opens ? `، ونفتح ${opens}` : ''}. اختر وقت وإحنا فاتحين لو سمحت.`,
+    requestedCleared: 'تمام، بأسرع وقت عيل.',
+    requestedPassed: 'الوقت اللي طلبته راح، فالطلب الحين بأسرع وقت.',
+    complaintAlready: (ref) => `شكواك عند فريقنا برقم ${ref}. إذا صار شي ثاني قول لي شنو صار.`,
     againRow: (n) => ({ id: 'menu:again', title: 'اطلب نفس الطلب', description: n ? `كرر آخر طلب لك ${n}` : 'كرر آخر طلب لك' }),
     noPastOrder: (n = null) =>
       n ? `ما عندي أصناف آخر طلب لك ${n} محفوظة، فما أقدر أكرره. هذا المنيو:` : 'ما لقيت طلب سابق من هالرقم عشان أكرره. هذا المنيو:',

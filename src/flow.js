@@ -14,13 +14,13 @@ import { isYes, isNo } from './consent.js';
 import { mergeLines } from './menuCopies.js';
 import { t } from './copy.js';
 import { isCatalogEnabled, productListGroups, cartFromOrder } from './catalog.js';
-import { getBranches, getZones, fulfilmentDataDown, isBranchOpen, todaysHours, nextOpening, branchName, matchZone, zoneName, zonesNamedIn, namesZoneExactly } from './branches.js';
+import { getBranches, getZones, fulfilmentDataDown, isBranchOpen, todaysHours, nextOpening, nextOpeningAt, kuwaitTime, branchName, matchZone, zoneName, zonesNamedIn, namesZoneExactly } from './branches.js';
 import { isOrderFlowEnabled, cartFromFlowReply, screenId } from './orderFlow.js';
 import { isMenuPageEnabled, menuPageUrl } from './menuPage.js';
 import { branchPin, branchMapUrl } from './branchLocations.js';
 import { quote, findPromotion, deliveryFeeFor, hasBlockFees, blockKey } from './pricing.js';
 import { localRejection } from './rejections.js';
-import { teamBackText } from './teamHours.js';
+import { teamBackText, whenText } from './teamHours.js';
 import {
   RESPONSE_SCHEMA,
   money,
@@ -43,6 +43,12 @@ import {
   withoutOrderClaims,
   deniesDelivery,
   addressLine,
+  asksPrice,
+  asksTotal,
+  withoutWrongPrices,
+  itemsNamedIn,
+  withoutKnownAsks,
+  quoteText,
 } from './agent.js';
 
 const RESTAURANT_NAME = 'Modawrah';
@@ -309,6 +315,8 @@ const orderTerms = (session, settings, catalogue, branches, zones, promotions) =
     name: c.name || null,
     notes: c.notes || null,
     paymentMethod: session.paymentMethod || null,
+    // The time the customer asked for, part of what they say yes to.
+    requestedTime: session.requestedAt ? session.requestedTime : null,
   };
   return { terms, key: JSON.stringify(terms), orderType, branch, zone, promotion, pricing };
 };
@@ -328,7 +336,13 @@ const shownReview = (session) => (reviewIsValid(session.review) && session.revie
  */
 export const reviewOrder = (session, settings, catalogue, branches = [], zones = [], promotions = []) => {
   const copy = t(session.lang);
-  const dropped = dropUnavailable(session, catalogue) ? `${copy.someUnavailable}\n\n` : '';
+  let dropped = dropUnavailable(session, catalogue) ? `${copy.someUnavailable}\n\n` : '';
+  // A time asked for earlier that has gone by is taken off and said so: the order is then for as soon as possible.
+  if (session.requestedAt && session.requestedAt < Date.now()) {
+    session.requestedTime = null;
+    session.requestedAt = null;
+    dropped += `${copy.requestedPassed}\n\n`;
+  }
   const blocker = orderBlocker(session, settings, catalogue, branches, zones);
   if (blocker) {
     // Nothing can be confirmed while the order cannot be placed.
@@ -360,6 +374,7 @@ export const reviewOrder = (session, settings, catalogue, branches = [], zones =
     paymentRefused: session.paymentRefused || null,
     hasPin: Boolean(session.location),
     branch: branch ? { name: branchName(branch, session.lang), prep: branch.prepMinutes || 15 } : null,
+    requested: session.requestedAt ? whenText(new Date(session.requestedAt), session.lang) : null,
   });
   return `${dropped}${ended ? `${ended}\n\n` : ''}${review}`;
 };
@@ -374,7 +389,7 @@ const reviewReply = (session, text) => ({ text, buttons: session.review ? confir
 
 /** Everything the customer confirmed; any change after the review needs a new review. */
 const orderSnapshot = (session) =>
-  JSON.stringify([session.cart, session.customer, session.orderType, session.paymentMethod, session.location, session.pickupLocationId, session.promoCode || null]);
+  JSON.stringify([session.cart, session.customer, session.orderType, session.paymentMethod, session.location, session.pickupLocationId, session.promoCode || null, session.requestedAt || null]);
 
 /** Photo messages for the catalogue numbers the agent picked (max 3), captioned with name and price. */
 const photosFor = (numbers, catalogue, lang) =>
@@ -423,7 +438,9 @@ const placeOrder = async (session, store, review, { terms, orderType, branch, zo
   // The website takes Kuwait numbers: a customer on a foreign WhatsApp number gave a local one, and the kitchen
   // still gets the WhatsApp number in the notes.
   const ownNumber = kuwaitMobile(session.phone);
-  const notes = [c.notes, ownNumber ? null : `WhatsApp: +${session.phone}`].filter(Boolean).join(' | ');
+  // The website has no field for a requested time: it goes first in the notes, where the kitchen reads it.
+  const requested = session.requestedAt ? `REQUESTED TIME: ${session.requestedTime} (${kuwaitTime(new Date(session.requestedAt)).date})` : null;
+  const notes = [requested, c.notes, ownNumber ? null : `WhatsApp: +${session.phone}`].filter(Boolean).join(' | ');
   const payload = {
     customerName: c.name,
     customerPhone: ownNumber ? session.phone : c.phone || session.phone,
@@ -783,6 +800,8 @@ const chatMenu = async (lang) => {
  * then the order form, then the whole menu as chat text with the category list.
  */
 const catalogueMenu = async (lang, phone) => {
+  // Every menu shows the prices (the catalogue, the menu page, the order form, the chat menu).
+  if (phone) markShown(sessions.peek(phone), orderableCategories(await mdawra.getMenu()).flatMap((c) => c.items.map((i) => i.id)));
   if (!isCatalogEnabled()) {
     if (isMenuPageEnabled() && phone) return menuPageMenu(lang, phone);
     return isOrderFlowEnabled() ? orderFormMenu(lang) : chatMenu(lang);
@@ -1015,6 +1034,8 @@ const handoffReply = async (session, text) => {
 const logComplaint = async (session, text) => {
   const copy = t(session.lang);
   const record = orders.recordComplaint({ phone: session.phone, name: session.customer?.name || session.waName, orderNumber: session.lastOrderNumber, text });
+  // Known in this chat from now on: the customer is not asked to describe it again.
+  session.lastComplaint = { ref: record.ref, at: Date.now() };
   support.record({ id: `complaint:${record.ref}`, phone: session.phone, name: record.name, kind: 'COMPLAINT', body: text, ref: record.ref, orderNumber: record.orderNumber || null });
   const { contact, outcome } = await alertTeam(session, t('en').kitchenComplaint(record.ref, session.phone, record.orderNumber, text), 'complaint');
   // The complaint is logged either way; who will see it soon depends on whether the alert went out.
@@ -1219,10 +1240,266 @@ const handleMenu = async (session, { replyId, text }) => {
   const againTap = /^again:(same|delivery|pickup)(?::(.+))?$/.exec(replyId || '');
   if (againTap) return againChoice(session, againTap[1], againTap[2] || null);
   const category = /^cat:(.+):(\d+)$/.exec(replyId || '');
-  if (category) return itemsMenu(session.lang, category[1], Number(category[2]));
+  if (category) {
+    const items = await itemsMenu(session.lang, category[1], Number(category[2]));
+    // Each row shows the item's price.
+    markShown(session, (items.list?.sections || []).flatMap((s) => s.rows).filter((r) => r.id.startsWith('item:')).map((r) => r.id.slice(5)));
+    return items;
+  }
+  if (replyId === 'add:yes' || replyId === 'add:no') return pendingAddReply(session, replyId === 'add:yes');
+  if (replyId === 'schedule:open' || replyId === 'schedule:no') return scheduleReply(session, replyId === 'schedule:open');
   if (!replyId && MENU_WORDS.test(typed)) return mainMenu(session.lang, null, session);
   if (!replyId && CATALOGUE_WORDS.test(typed)) return catalogueMenu(session.lang, session.phone);
   return null;
+};
+
+/** Notes the items whose price the customer has now been shown (flow's price-first rule, see priceGate). */
+const markShown = (session, ids) => {
+  if (!session || !ids?.length) return;
+  session.pricesShown = [...new Set([...(session.pricesShown || []), ...ids])].slice(-500);
+};
+
+/** The options of a catalogue entry named by the model's codes ("3a"). */
+const optionsFor = (entry, codes) => (codes || []).map((code) => entry.options.find((o) => o.code === code)).filter(Boolean);
+
+/**
+ * "How much is 20 falafel", or a new item whose price the customer has not seen: the price in fixed words,
+ * worked out here (quantity × today's price, options included), and "shall I add it?" for what can be added as it
+ * is. An item that still needs a required choice gets its price and the question for the choice. Returns
+ * { text, pending, choices } or null.
+ */
+const quoteFor = (session, asked, catalogue) => {
+  const lines = [];
+  const pending = [];
+  const choices = [];
+  const inCart = new Set((session.cart || []).map((l) => l.menuItemId));
+  for (const add of asked) {
+    const entry = catalogue.items.find((c) => c.no === add.item);
+    if (!entry || lines.some((l) => l.entry === entry)) continue;
+    const quantity = Math.min(100, Math.max(1, Math.round(Number(add.quantity)) || 1));
+    const options = optionsFor(entry, add.options);
+    lines.push({ entry, quantity, options });
+    const unmet = optionGroups(entry.options).filter((group) => group.required && !options.some((o) => o.groupEn === group.name)).map((group) => group.name);
+    if (unmet.length) choices.push({ entry, groups: unmet });
+    else if (!inCart.has(entry.item.id)) pending.push({ menuItemId: entry.item.id, quantity: Math.min(20, quantity), optionIds: options.map((o) => o.id) });
+  }
+  if (!lines.length) return null;
+  markShown(session, lines.map((l) => l.entry.item.id));
+  return { text: quoteText(lines, session.lang).text, pending, choices };
+};
+
+/** The answer to "shall I add it?" (its buttons, or a plain yes or no right after it). */
+const pendingAddReply = async (session, yes) => {
+  const copy = t(session.lang);
+  const pending = session.pendingAdd;
+  session.pendingAdd = null;
+  if (!pending) return mainMenu(session.lang, null, session);
+  if (!yes) {
+    sessions.remember(session, 'assistant', copy.notAddedOk);
+    return copy.notAddedOk;
+  }
+  const store = await loadOrderStore();
+  const { catalogue } = store;
+  const reviewing = Boolean(shownReview(session)) || Boolean(session.changing);
+  const cart = (session.cart || []).map((l) => ({ ...l }));
+  for (const line of pending.lines) {
+    const entry = entryFor(catalogue, line.menuItemId);
+    if (!entry) continue;
+    const key = [...line.optionIds].sort().join(',');
+    const same = cart.find((l) => l.menuItemId === entry.item.id && [...(l.optionIds || [])].sort().join(',') === key);
+    if (same) same.quantity = line.quantity;
+    else cart.push({ menuItemId: entry.item.id, quantity: line.quantity, optionIds: [...line.optionIds] });
+  }
+  session.cart = cart;
+  session.review = null;
+  // An order that was already reviewed: the new summary follows at once, as for any other change to it.
+  if (reviewing) {
+    session.changing = false;
+    const { settings, branches, zones, promotions } = store;
+    const reply = reviewReply(session, reviewOrder(session, settings, catalogue, branches, zones, promotions));
+    sessions.remember(session, 'assistant', reply.text);
+    return reply;
+  }
+  const text = [cartLine(session.cart, catalogue, session.lang), copy.anythingElse].filter(Boolean).join('\n\n');
+  sessions.remember(session, 'assistant', text);
+  return text;
+};
+
+/** A time of day ("17:00") as the next moment it comes in Kuwait (today, or tomorrow when it has gone by). */
+const nextKuwaitTime = (time, now = new Date(), daysAhead = 0) => {
+  const [h, m] = String(time).split(':').map(Number);
+  const local = new Date(now.getTime() + 3 * 3600 * 1000);
+  let at = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + daysAhead, h, m) - 3 * 3600 * 1000;
+  if (!daysAhead && at <= now.getTime()) at += 24 * 3600 * 1000;
+  return new Date(at);
+};
+
+/** The branch that makes this order: the pickup branch, or the one serving the delivery area (with its hours). */
+const orderBranch = (session, branches, zones) => {
+  const branch = chosenBranch(session, branches);
+  if (branch) return branch;
+  const zone = deliveryZone(session, zones);
+  return zone ? branches.find((b) => b.id === (zone.branch?.id || zone.branchId)) || null : null;
+};
+
+/**
+ * Whether the order can be made now, from the hours the website gives the bot: the restaurant's own switch
+ * (settings.isOpen), the pickup branch's weekly hours (/pickup-locations), and for delivery the branch of the area
+ * (/zones: openNow and nextOpen, or that branch's weekly hours). Before the branch is known: closed only when every
+ * branch is. A branch without hours on the website uses STORE_HOURS (branches.js). Null when open (or not known);
+ * else { key, opensAt } where opensAt is the next opening (null when not known, e.g. the restaurant is switched off).
+ */
+const closedState = (session, settings, branches, zones, now = new Date()) => {
+  if (settings.isOpen === 'false') return { key: 'restaurant', opensAt: null, whole: true };
+  const branch = orderBranch(session, branches, zones);
+  if (branch) return isBranchOpen(branch, now) ? null : { key: `branch:${branch.id}`, opensAt: nextOpeningAt(branch, now) };
+  const zone = deliveryZone(session, zones);
+  if (zone) {
+    if (zone.branch?.openNow !== false) return null;
+    const next = zone.branch?.nextOpen?.time ? nextKuwaitTime(zone.branch.nextOpen.time, now, Number(zone.branch.nextOpen.daysAhead) || 0) : null;
+    return { key: `zone:${zone.id}`, opensAt: next };
+  }
+  if (branches.length && branches.every((b) => !isBranchOpen(b, now))) {
+    const next = branches.map((b) => nextOpeningAt(b, now)).filter(Boolean).sort((a, b) => a - b)[0] || null;
+    return { key: 'all', opensAt: next };
+  }
+  return null;
+};
+
+const scheduleButtons = (session) => [
+  { id: 'schedule:open', title: t(session.lang).scheduleButton },
+  { id: 'schedule:no', title: t(session.lang).scheduleNoButton },
+];
+
+/** What is said when the order cannot be made now: when it opens, and the offer to send the order then. */
+const closedText = (session, closed, settings) =>
+  closed.whole ? t(session.lang).closed(settings.workingHours) : t(session.lang).closedNow(closed.opensAt ? whenText(closed.opensAt, session.lang) : null);
+
+/** "Send at opening" / "No, thanks" under the closed message. */
+const scheduleReply = async (session, yes) => {
+  const copy = t(session.lang);
+  if (!yes) {
+    session.scheduled = null;
+    return copy.scheduleDeclined;
+  }
+  const { settings, catalogue, branches, zones, promotions } = await loadOrderStore();
+  const closed = closedState(session, settings, branches, zones);
+  if (!closed) {
+    if (!session.cart?.length) return copy.scheduleOpenNow;
+    return reviewReply(session, `${copy.scheduleOpenNow}\n\n${reviewOrder(session, settings, catalogue, branches, zones, promotions)}`);
+  }
+  if (!closed.opensAt) return closedText(session, closed, settings);
+  session.scheduled = { at: closed.opensAt.getTime(), since: Date.now() };
+  session.closedNotice = closed.key;
+  const text = copy.scheduled(whenText(closed.opensAt, session.lang));
+  sessions.remember(session, 'assistant', text);
+  return text;
+};
+
+/**
+ * The customer's "at 5:00" (the model's "requestedTime"): kept as the next such moment in Kuwait, unless the branch
+ * making the order is closed then. "NOW" takes it back. While closed, the order is kept and sent to the customer to
+ * confirm at opening. Returns the line for the customer, or null.
+ */
+const applyRequestedTime = (session, asked, { settings, branches, zones }) => {
+  const copy = t(session.lang);
+  const said = typeof asked === 'string' ? asked.trim() : '';
+  if (/^now$/i.test(said)) {
+    if (!session.requestedAt) return null;
+    session.requestedTime = null;
+    session.requestedAt = null;
+    return copy.requestedCleared;
+  }
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(said);
+  if (!match) return null;
+  const time = `${match[1].padStart(2, '0')}:${match[2]}`;
+  const at = nextKuwaitTime(time);
+  const branch = orderBranch(session, branches, zones);
+  if (branch && !isBranchOpen(branch, at)) {
+    const opens = nextOpeningAt(branch, at);
+    return copy.requestedClosed(time, opens ? whenText(opens, session.lang) : null);
+  }
+  session.requestedTime = time;
+  session.requestedAt = at.getTime();
+  const noted = copy.requestedNoted(whenText(at, session.lang));
+  const closed = session.cart?.length ? closedState(session, settings, branches, zones) : null;
+  if (!closed?.opensAt) return noted;
+  session.scheduled = { at: closed.opensAt.getTime(), since: Date.now() };
+  session.closedNotice = closed.key;
+  return `${noted} ${copy.scheduled(whenText(closed.opensAt, session.lang))}`;
+};
+
+/**
+ * "What is my total": worked out here from the cart, with the fee of the customer's delivery area (the area's block
+ * fee where it has them), the promo code, service charge and tax, the way the website will charge it. When the
+ * area (or the block, or delivery or pickup) is not known yet, the subtotal and the question for it.
+ */
+const totalReply = (session, { settings, catalogue, branches, zones, promotions }) => {
+  const copy = t(session.lang);
+  if (!session.cart?.length) return copy.cartEmpty;
+  const cart = describeCart(session.cart, catalogue, session.lang);
+  const pickup = settings.pickupEnabled === 'true';
+  const delivery = settings.deliveryEnabled !== 'false';
+  const orderType = session.orderType || (pickup && delivery ? null : pickup ? 'PICKUP' : 'DELIVERY');
+  if (!orderType) return copy.totalNeedsType(cart);
+  const zone = orderType === 'DELIVERY' ? deliveryZone(session, zones) : null;
+  if (orderType === 'DELIVERY' && zones.length && !zone) return copy.totalNeedsArea(cart);
+  if (zone && hasBlockFees(zone) && !blockKey(session.customer?.block)) return copy.totalNeedsBlock(cart, zoneName(zone, session.lang));
+  const { promotion, pricing } = priceOrder(session, settings, catalogue, zone, orderType, promotions);
+  if (!Number.isFinite(pricing.total)) return copy.cannotCheckNow;
+  return copy.totalText({ cart, pricing, promo: promotion ? { code: promotion.code } : null, orderType, area: zone ? zoneName(zone, session.lang) : null });
+};
+
+/** The last complaint of this chat, while it is recent enough to be what the customer is talking about. */
+const recentComplaint = (session) => (session.lastComplaint && Date.now() - session.lastComplaint.at < 12 * 3600 * 1000 ? session.lastComplaint : null);
+
+/** What this chat already knows, which the model must not ask for again (withoutKnownAsks). */
+const knownFields = (session, zones) => {
+  const c = session.customer || {};
+  return [
+    c.area && !session.areaCheck && (!zones.length || deliveryZone(session, zones)) && 'area',
+    c.block && 'block',
+    c.street && 'street',
+    c.building && 'building',
+    c.name && 'name',
+    session.orderType && 'orderType',
+    session.orderType === 'PICKUP' && session.pickupLocationId && 'branch',
+    recentComplaint(session) && 'problem',
+  ].filter(Boolean);
+};
+
+/**
+ * A kept order is sent to its customer to confirm once the branch has opened (the "Send at opening" button, or a
+ * time asked for while closed). It is never placed here: the customer gets the summary with Confirm / Change, at
+ * today's prices. Run on the reconcile timer; exported for tests.
+ */
+export const scheduledOnce = async ({ now = Date.now() } = {}) => {
+  for (const waiting of sessions.all()) {
+    if (!waiting.scheduled || waiting.scheduled.at > now) continue;
+    await inTurn(waiting.phone, async () => {
+      const session = sessions.peek(waiting.phone);
+      if (!session?.scheduled || session.scheduled.at > now) return;
+      const { since = now } = session.scheduled;
+      session.scheduled = null;
+      // Nothing to send, a day gone by, or past WhatsApp's 24 hours since the customer last wrote: let go.
+      const quiet = session.lastInboundAt && now - session.lastInboundAt > 23.5 * 3600 * 1000;
+      if (!session.cart?.length || quiet || now - since > 24 * 3600 * 1000) {
+        if (quiet) console.warn(`[flow] a kept order for …${String(session.phone).slice(-4)} was not sent: the customer last wrote over 23.5 hours ago`);
+        sessions.save(session);
+        return;
+      }
+      const store = await loadOrderStore();
+      const closed = closedState(session, store.settings, store.branches, store.zones, new Date(now));
+      if (closed) {
+        // Still closed (the hours changed, or the restaurant is switched off): tried again at the next opening.
+        session.scheduled = { at: closed.opensAt ? closed.opensAt.getTime() : now + 15 * 60 * 1000, since };
+        sessions.save(session);
+        return;
+      }
+      const text = reviewOrder(session, store.settings, store.catalogue, store.branches, store.zones, store.promotions);
+      await finish(session, reviewReply(session, `${t(session.lang).scheduledReady}\n\n${text}`), false);
+    });
+  }
 };
 
 /** Runs the AI sales agent for one customer utterance and applies its decisions. */
@@ -1317,6 +1594,25 @@ export const runAgent = async (session, text) => {
   }
 
   if (!ownLang && (result.lang === 'ar' || result.lang === 'en')) session.lang = result.lang;
+  // Prices first (the client's review of real chats): a new item goes into the cart only once the customer has seen
+  // its price, and never from a question about the price ("how much is 20 falafel"). Such an item is quoted in
+  // fixed words instead, and "shall I add it?" waits for their yes (pendingAddReply).
+  const priceAsked = asksPrice(text);
+  const held = [];
+  {
+    const shown = new Set(session.pricesShown || []);
+    const inCart = new Set((session.cart || []).map((l) => l.menuItemId));
+    const keep = [];
+    for (const add of result.add || []) {
+      const entry = catalogue.items.find((c) => c.no === add.item);
+      const isNew = Boolean(entry) && Math.round(Number(add.quantity)) > 0 && !inCart.has(entry.item.id);
+      if (isNew && (priceAsked || (config.priceBeforeAdd && !shown.has(entry.item.id)))) held.push(add);
+      else keep.push(add);
+    }
+    if (held.length) result = { ...result, add: keep, action: result.action === 'place_order' ? 'none' : result.action };
+  }
+  const toQuote = [...(Array.isArray(result.quote) ? result.quote : []), ...held];
+  const hadItems = Boolean(session.cart?.length);
   const before = orderSnapshot(session);
   const cartBefore = JSON.stringify(session.cart || []);
   const areaBefore = pinArrived ? pinArrived.areaBefore : areaConfirmed ? null : session.customer?.area || null;
@@ -1333,18 +1629,24 @@ export const runAgent = async (session, text) => {
   applyCustomerDetails(session, result, { onlinePayment, allowed: paymentChoices(settings) });
   applyBranchChoice(session, result, branches);
   settleOrderType(session, settings);
+  const timeNote = applyRequestedTime(session, result.requestedTime, { settings, branches, zones });
+  markShown(session, (result.photos || []).map((no) => catalogue.items.find((c) => c.no === no)?.item.id).filter(Boolean));
   // The model writes the area under its name from our list. When the customer's own words (this message and the
   // last few) do not name that area exactly ("Salem" taken as Salam), they are asked first, and nothing is quoted.
   let areaAsk = null;
   {
     const areaNow = session.customer?.area || null;
-    if (areaNow !== areaBefore) session.areaCheck = null;
-    if (areaNow && areaNow !== areaBefore && !pinArrived && !areaConfirmed && session.orderType !== 'PICKUP' && zones.length) {
-      const zone = matchZone(areaNow, zones);
+    // The same delivery area written another way ("salmiya" after "Salmiya") is no change: not asked about again.
+    const zoneNow = areaNow && zones.length ? matchZone(areaNow, zones) : null;
+    const sameZone = Boolean(zoneNow && areaBefore && matchZone(areaBefore, zones)?.id === zoneNow.id);
+    if (areaNow !== areaBefore && !sameZone) session.areaCheck = null;
+    if (areaNow && areaNow !== areaBefore && !sameZone && !pinArrived && !areaConfirmed && session.orderType !== 'PICKUP' && zones.length) {
+      const zone = zoneNow;
       // The customer's own words only: the system's notes in brackets ("[Said the delivery area is not Salam …]")
       // name areas the customer did not.
       const said = [text, ...session.history.filter((h) => h.role === 'user').slice(-4).map((h) => h.content)].join('\n').replace(/\[[^\]]*\]/g, ' ');
-      if (zone && !namesZoneExactly(said, zone)) {
+      // An area the customer has said yes to in this chat is never asked about again.
+      if (zone && !namesZoneExactly(said, zone) && !(session.confirmedZones || []).includes(zone.id)) {
         session.areaCheck = { zoneId: zone.id, nameEn: zone.nameEn, nameAr: zone.nameAr || null };
         areaAsk = t(session.lang).areaCheck(areaCheckName(session));
       }
@@ -1382,7 +1684,8 @@ export const runAgent = async (session, text) => {
   // An order that was already reviewed and has now changed: the new summary with new buttons follows at once (or
   // what is missing for it). A customer added a drink after the summary and had to ask to finish a second time.
   const revised = reviewing && edited && result.action === 'none' && session.cart.length > 0 && !missingOptions.length;
-  const action = completedDetails || revised ? 'place_order' : result.action;
+  // An item held back for its price waits for the customer's yes before any summary.
+  const action = (completedDetails || revised) && !held.length ? 'place_order' : result.action;
   // Right after a pin, the model asked for block and street now and then: what the pin leaves is asked in fixed words.
   let afterPin = null;
   if (pinArrived && action === 'none' && session.orderType !== 'PICKUP') {
@@ -1400,8 +1703,26 @@ export const runAgent = async (session, text) => {
   // Nor does it do sums for the customer: a sentence of its reply that states a subtotal or total is left out, and
   // the cart with its real subtotal follows from the system whenever the cart changed.
   const said = withoutTotals(unclaimed.text);
-  const lead = said.text || (session.cart.length ? '' : unclaimed.text);
-  const cartNote = session.cart.length && (cartChanged || said.removed) ? cartLine(session.cart, catalogue, session.lang) : null;
+  // Nor state a price the menu does not give: such a sentence is replaced by the system's own price line.
+  const figures = (() => {
+    const zone = deliveryZone(session, zones);
+    const { pricing } = priceOrder(session, settings, catalogue, zone, session.orderType === 'PICKUP' ? 'PICKUP' : 'DELIVERY', promotions);
+    return {
+      order: [pricing.subtotal, pricing.total, pricing.deliveryFee, pricing.discount],
+      terms: [settings.deliveryFee, settings.minimumOrder, ...zones.flatMap((z) => [z.deliveryFee, z.minimumOrder, ...(Array.isArray(z.blockFees) ? z.blockFees.map((b) => b.fee) : [])]), ...promotions.flatMap((p) => [p.value, p.minOrder, p.maxDiscount])],
+    };
+  })();
+  const priced = withoutWrongPrices(said.text, catalogue, figures);
+  // Nor ask again for what this chat already knows (the area, the address, the branch, the problem).
+  const unasked2 = withoutKnownAsks(priced.text, knownFields(session, zones));
+  const lead = unasked2.text || (said.removed && !priced.removed && !unasked2.removed && !session.cart.length ? unclaimed.text : '');
+  const cartNote = session.cart.length && (cartChanged || said.removed || priced.removed) ? cartLine(session.cart, catalogue, session.lang) : null;
+  // The system's prices: what the customer asked about or the model added before showing it, and in place of a
+  // wrong price, the real one of the items it named.
+  const quote = toQuote.length ? quoteFor(session, toQuote, catalogue) : null;
+  const corrected = priced.dropped.flatMap((sentence) => itemsNamedIn(sentence, catalogue)).filter((entry, i, all) => all.indexOf(entry) === i && !toQuote.some((a) => a.item === entry.no));
+  const priceFix = corrected.length ? quoteText(corrected.map((entry) => ({ entry, quantity: 1, options: [] })), session.lang).text : null;
+  markShown(session, corrected.map((entry) => entry.item.id));
   // Quote delivery when the area or its pricing block becomes known or changes.
   let areaNote = null;
   const areaNow = session.customer?.area || null;
@@ -1416,7 +1737,8 @@ export const runAgent = async (session, text) => {
     }
   }
 
-  const parts = [afterPin || lead];
+  // An item held back for its price: the model's line ("added!") is not true, so the quote speaks instead.
+  const parts = [afterPin || (held.length ? null : lead)];
   let buttons = null;
   let list = null;
   let productLists = null;
@@ -1448,6 +1770,30 @@ export const runAgent = async (session, text) => {
   if (cartNote) parts.push(cartNote);
   if (areaNote) parts.push(areaNote);
   if (areaAsk) parts.push(areaAsk);
+  if (priceFix) parts.push(priceFix);
+  if (timeNote) parts.push(timeNote);
+  if (quote) {
+    parts.push(quote.text);
+    if (quote.choices.length) parts.push(missingOptionsNote(session.lang, quote.choices));
+    if (quote.pending.length) {
+      parts.push(t(session.lang).addAsk(quote.pending.length > 1 || quote.pending[0].quantity > 1));
+      session.pendingAdd = { lines: quote.pending, askedSeq: (session.replySeq || 0) + 1 };
+      buttons = [
+        { id: 'add:yes', title: t(session.lang).addYesButton },
+        { id: 'add:no', title: t(session.lang).addNoButton },
+      ];
+    }
+  }
+  // Before an order is taken, whether the branch can make it now: closed, the customer hears when it opens and can
+  // have the order kept and sent to them to confirm then. Said once per closing, not with the summary's own reason.
+  if ((session.cart.length || toQuote.length) && action !== 'place_order' && !session.scheduled) {
+    const closed = closedState(session, settings, branches, zones);
+    if (closed && session.closedNotice !== closed.key) {
+      session.closedNotice = closed.key;
+      parts.push(closedText(session, closed, settings));
+      if (closed.opensAt && !buttons) buttons = scheduleButtons(session);
+    }
+  }
   const withoutNotes = () => {
     for (const note of [cartNote, areaNote]) if (note && parts.includes(note)) parts.splice(parts.indexOf(note), 1);
   };
@@ -1483,6 +1829,10 @@ export const runAgent = async (session, text) => {
         // Already described: a fixed apology, not the model's words (it tended to ask "what exactly?" anyway).
         parts[0] = t(session.lang).complaintSorry;
         parts.push(await logComplaint(session, result.complaint.trim()));
+      } else if (recentComplaint(session)) {
+        // Described and logged earlier in this chat: never "please describe the problem" a second time.
+        parts[0] = null;
+        parts.push(t(session.lang).complaintAlready(recentComplaint(session).ref));
       } else {
         session.complaint = { stage: 'DESCRIBE' };
         parts.push(t(session.lang).complaintAsk);
@@ -1535,10 +1885,24 @@ export const runAgent = async (session, text) => {
           session.changing = false;
         }
         attach(reviewReply(session, summary));
+        // Closed now: the reason is in the reply; the offer to keep the order and send it at opening comes with it.
+        const closed = session.review ? null : closedState(session, settings, branches, zones);
+        if (closed?.opensAt && !buttons && !session.scheduled) {
+          session.closedNotice = closed.key;
+          parts.push(t(session.lang).scheduleOffer(whenText(closed.opensAt, session.lang)));
+          buttons = scheduleButtons(session);
+        }
       }
       break;
     default:
       break;
+  }
+  // "What is my total" / "with delivery": the system's own sum, with the area's delivery fee (or the question for
+  // the area). The model's own figure was 1.000 short once: it left the fee out.
+  if (action === 'show_total' || (action === 'none' && session.cart.length && !toQuote.length && asksTotal(text))) {
+    parts[0] = null;
+    withoutNotes();
+    parts.push(totalReply(session, { settings, catalogue, branches, zones, promotions }));
   }
   // The model said where an order is in plain talk, without asking the live system: the live answer takes the place
   // of its whole line, whose framing ("Great news!") rested on that claim. (With an action the system speaks for
@@ -1548,7 +1912,11 @@ export const runAgent = async (session, text) => {
     parts.push(await orderStatus(session));
   }
   // Nothing left to say once a promise for the staff was taken out: a plain question, never an empty message.
-  if (!parts.some(Boolean) && (unpromised.removed || unclaimed.removed)) parts.push(t(session.lang).menuPrompt);
+  if (!parts.some(Boolean) && (unpromised.removed || unclaimed.removed || priced.removed || unasked2.removed)) {
+    // A question for something known was taken out: the next real question instead, or "anything else?".
+    const { missing } = missingForOrder(session, settings, branches, zones);
+    parts.push(session.cart.length ? (missing.length ? missingFieldsNote(session.lang, missing, Boolean(session.location)) : t(session.lang).anythingElse) : t(session.lang).menuPrompt);
+  }
   // The area question, once, with its Yes / No buttons when nothing else in the reply has buttons.
   const asked = session.areaCheck ? t(session.lang).areaCheck(areaCheckName(session)) : null;
   if (asked && parts.filter((p) => p === asked).length > 1) parts.splice(parts.lastIndexOf(asked), 1);
@@ -1950,6 +2318,8 @@ export const startReconciling = () => {
     if (reconciling) return;
     reconciling = true;
     reconcileOnce()
+      // Kept orders due at opening go out on the same timer.
+      .then(() => scheduledOnce())
       .then(() => {
         reconcileWorker.lastPassAt = Date.now();
         reconcileWorker.lastError = null;
@@ -1973,6 +2343,7 @@ export const reconcilingState = () => ({ running: Boolean(reconcileTimer), busy:
 
 const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType, location, unsupported, cartOrder, flowReply, pageCart, pageIncomplete = [], eventId = null }) => {
   const session = sessions.get(phone, waName);
+  session.lastInboundAt = Date.now();
   const copy = () => t(session.lang);
   let utterance = text || '';
   let fromVoice = false;
@@ -2050,6 +2421,8 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     // WhatsApp's own cart and the order form cannot ask for an item's options. An item that needs a choice (a
     // size, a sauce) is not put in the cart without it: the agent asks, as for the menu page's `pageIncomplete`.
     const lines = orderableNow.filter((l) => hasRequiredOptions(l, entryOf(l)));
+    // Picked on a screen that shows the prices (the WhatsApp catalogue, the menu page, the order form).
+    markShown(session, orderableNow.map((l) => l.menuItemId));
     const needChoiceLines = [...pageIncomplete.filter(entryOf), ...orderableNow.filter((l) => !hasRequiredOptions(l, entryOf(l)))];
     if (!lines.length && !needChoiceLines.length) return finish(session, cartOrder || unavailable.length ? copy().cartUnavailable : copy().nothingPicked, false);
     // The menu page shows the whole cart, so it replaces it. WhatsApp empties its own cart once it is sent, so a
@@ -2124,6 +2497,8 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     const no = replyId === 'area:no' || (!replyId && isNo(utterance));
     if (yes || no) {
       session.areaCheck = null;
+      // Said yes to once in this chat: never asked about again (the client saw an area confirmed twice).
+      if (yes) session.confirmedZones = [...new Set([...(session.confirmedZones || []), check.zoneId])];
       session.customer = { ...session.customer, area: yes ? check.nameEn : null };
       session.areaConfirmed = yes;
       session.review = null;
@@ -2134,6 +2509,11 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
   // A Yes / No under an area question that is no longer open: read as the words on the button.
   if (/^area:/.test(replyId || '')) replyId = null;
 
+  // A plain yes or no right after "shall I add it?" (prices first, see quoteFor).
+  if (session.pendingAdd && session.pendingAdd.askedSeq === session.replySeq && !replyId && !picked && !location && (isYes(utterance) || isNo(utterance))) {
+    sessions.remember(session, 'user', utterance);
+    return finish(session, await pendingAddReply(session, isYes(utterance)), fromVoice);
+  }
   // A plain yes or no right after "Order again" asked about last time's address or branch (see orderAgainReply).
   if (session.again && session.again.askedSeq === session.replySeq && !replyId && !picked && !location && (isYes(utterance) || isNo(utterance))) {
     const what = isYes(utterance) ? 'same' : session.lastOrder?.orderType === 'PICKUP' ? 'pickup' : 'delivery';
@@ -2167,6 +2547,8 @@ const processInbound = async ({ phone, waName, text, replyId, audioId, mimeType,
     if (entry) {
       utterance = copy().wantItem(localName(entry.item, session.lang));
       tapPhotos = photosFor([entry.no], catalogue, session.lang);
+      // Its row in the list showed the price, and so does the photo's caption.
+      markShown(session, [entry.item.id]);
     }
   }
 

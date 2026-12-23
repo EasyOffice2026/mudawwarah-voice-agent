@@ -30,6 +30,12 @@ export const config = {
   menuHidden: process.env.MENU_HIDDEN_CATEGORIES || 'c007cec4-3041-4d19-b47b-77923b715208,ice-cream-modawrah',
   // A shared pin replaces the street and, where the fee allows it, the block. The house number stays required.
   pinReplacesAddress: process.env.PIN_REPLACES_ADDRESS !== 'false',
+  // A new item goes into the cart only after its price was shown to the customer (flow.js, priceGate). "false" adds
+  // at once, as before.
+  priceBeforeAdd: process.env.PRICE_BEFORE_ADD !== 'false',
+  // Opening hours for a branch the website gives no weekly hours for, in Kuwait time, written like TEAM_HOURS
+  // ("Sat-Thu 11:00-23:00, Fri 14:00-23:00"). Empty: such a branch counts as open.
+  storeHours: process.env.STORE_HOURS || '',
   // A server key for Google's Geocoding API: the area and street are then read from a shared pin (src/places.js).
   googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
