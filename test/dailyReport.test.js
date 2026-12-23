@@ -183,14 +183,16 @@ test('two errors: the day is given up on, logged, and nobody is spammed', async 
   assert.equal(whatsapp().length, 0);
 });
 
-test('DAILY_REPORT_LANG=ar asks the website for the Arabic text and sends it as is', async (t) => {
+test('DAILY_REPORT_LANG=ar asks the website for the Arabic text; sent with د.ك and right-to-left marks', async (t) => {
   logged(t);
   config.dailyReport.lang = 'ar';
   config.dailyReport.to = [OWNER];
   website = (url) => ({ json: { date: '2026-12-23', lang: new URL(url).searchParams.get('lang'), text: REPORT_AR } });
   await dailyReport.tick({ now: AT });
   assert.match(reportCalls()[0].url, /lang=ar$/);
-  assert.equal(whatsapp()[0].text.body, REPORT_AR);
+  // The website writes "KWD 48.250": in an Arabic line that becomes "48.250 د.ك", and each line with a number
+  // starts with a right-to-left mark (src/rtl.js). The date line has nothing that could come apart.
+  assert.equal(whatsapp()[0].text.body, 'التقرير اليومي · مطبخ تجريبي · كل الفروع\n\u200F2026-12-23\n\u200Fالطلبات: 12 · المبيعات: 48.250 د.ك');
 });
 
 test('24-hour window closed: the approved template goes instead, with the date and the report on one line', async (t) => {

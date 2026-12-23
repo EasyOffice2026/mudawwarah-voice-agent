@@ -354,3 +354,24 @@ test('the model\'s "order_again" action: the system rebuilds the order, the mode
   assert.doesNotMatch(last().text, /3 colas/);
   assert.match(last().text, /Here is your last order MD-0009 again/);
 });
+
+test('Arabic "نفس الطلب": the last order and its summary name each item first, in د.ك, read right to left', async () => {
+  const RLM = '\u200F';
+  const raw = () => {
+    const body = sentMessages(calls).at(-1).body;
+    return body.text?.body ?? body.interactive?.body?.text;
+  };
+  returning({ lang: 'ar' });
+  await handleInbound({ phone: PHONE, text: 'نفس الطلب' });
+  const asked = raw();
+  assert.doesNotMatch(asked, /KWD/);
+  assert.match(asked, new RegExp(`${RLM}1\\. شاورما دجاج \\(ثوم، جبن إضافي\\) × 2 — 3\\.500 د\\.ك\\n${RLM}2\\. كولا × 1 — 0\\.500 د\\.ك\\n${RLM}المجموع: 4\\.000 د\\.ك`));
+
+  await handleInbound({ phone: PHONE, replyId: 'again:same:order-9', text: 'نفس العنوان' });
+  const summary = raw();
+  assert.doesNotMatch(summary, /KWD/);
+  assert.match(summary, new RegExp(`${RLM}رسوم التوصيل: 0\\.750 د\\.ك\\n`));
+  assert.match(summary, new RegExp(`${RLM}الإجمالي: 4\\.750 د\\.ك`));
+  for (const line of summary.split('\n').filter((l) => /\d/.test(l))) assert.ok(line.startsWith(RLM), line);
+  assert.equal(created.length, 0);
+});

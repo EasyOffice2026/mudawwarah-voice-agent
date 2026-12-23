@@ -24,6 +24,7 @@ import { teamBackText, whenText } from './teamHours.js';
 import {
   RESPONSE_SCHEMA,
   money,
+  itemLine,
   buildCatalogue,
   priceCart,
   describeCart,
@@ -403,7 +404,7 @@ const photosFor = (numbers, catalogue, lang) =>
     .map((no) => catalogue.items.find((c) => c.no === no))
     .filter((entry) => entry?.item.image?.url)
     .slice(0, 3)
-    .map(({ item }) => ({ url: item.image.url, caption: `${lang === 'ar' && item.nameAr ? item.nameAr : item.nameEn} — ${money(item.price)}` }));
+    .map(({ item }) => ({ url: item.image.url, caption: `${lang === 'ar' && item.nameAr ? item.nameAr : item.nameEn} — ${money(item.price, lang)}` }));
 
 /** The menu, settings, branches, areas and codes an order is checked against, with the numbered catalogue. */
 const loadOrderStore = async () => {
@@ -682,7 +683,7 @@ const orderItemsText = (order, lang) =>
     .map((i) => {
       const name = (o) => (lang === 'ar' && o.nameAr ? o.nameAr : o.nameEn);
       const extras = (i.customizations || []).map(name).filter(Boolean);
-      return `${i.quantity} × ${name(i)}${extras.length ? ` (${extras.join(', ')})` : ''}`;
+      return itemLine(i.quantity, `${name(i)}${extras.length ? ` (${extras.join(lang === 'ar' ? '، ' : ', ')})` : ''}`, lang);
     })
     .join('\n');
 
@@ -793,7 +794,7 @@ const chatMenu = async (lang) => {
     }
   };
   for (const category of categories) {
-    const lines = [`*${localName(category, lang)}*`, ...category.items.map((item) => `• ${localName(item, lang)} — ${money(item.price)}`)];
+    const lines = [`*${localName(category, lang)}*`, ...category.items.map((item) => `• ${localName(item, lang)} — ${money(item.price, lang)}`)];
     const block = lines.join('\n');
     // A category too long for one message is cut between its items.
     if (block.length <= MENU_TEXT_LIMIT) add(block, '\n\n');
@@ -916,7 +917,7 @@ const itemsMenu = async (lang, categoryId, page) => {
   const rows = category.items.slice(start, start + ITEMS_PER_PAGE).map((item) => ({
     id: `item:${item.id}`,
     title: localName(item, lang),
-    description: `${money(item.price)}${localName(item, lang).length > 24 ? ` · ${localName(item, lang)}` : ''}`,
+    description: `${money(item.price, lang)}${localName(item, lang).length > 24 ? ` · ${localName(item, lang)}` : ''}`,
   }));
   if (category.items.length > start + ITEMS_PER_PAGE) rows.push({ id: `cat:${category.id}:${page + 1}`, title: copy.moreItems });
   return { text: copy.itemsIntro(localName(category, lang)), list: { button: copy.itemsButton, sections: [{ title: localName(category, lang), rows }] } };

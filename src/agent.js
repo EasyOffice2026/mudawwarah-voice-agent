@@ -23,7 +23,10 @@ export const kuwaitMobile = (value) => {
   return /^[4569]\d{7}$/.test(digits) ? digits : null;
 };
 
-export const money = (value) => `${Number(value).toFixed(3)} KWD`;
+/** "1.500 KWD", or in Arabic "1.500 د.ك" (no Latin word among Arabic text and numbers: see rtl.js). */
+export const money = (value, lang = 'en') => `${Number(value).toFixed(3)} ${lang === 'ar' ? 'د.ك' : 'KWD'}`;
+/** An item with its quantity: "2 × Falafel", and in Arabic the name first, "فلافل × 2", read right to left. */
+export const itemLine = (quantity, label, lang = 'en') => (lang === 'ar' ? `${label} × ${quantity}` : `${quantity} × ${label}`);
 const round3 = (value) => Number(Number(value).toFixed(3));
 
 export const ACTIONS = ['none', 'show_cart', 'place_order', 'clear_cart', 'order_status', 'human', 'show_menu', 'browse_menu', 'payment_link', 'complaint', 'branch_location', 'delivery_areas', 'order_again', 'show_total', 'cancel_order'];
@@ -186,8 +189,8 @@ export const describeCart = (cart, catalogue, lang = 'en') => {
   if (!lines.length) return lang === 'ar' ? 'السلة فارغة' : '(empty)';
   const name = (o) => (lang === 'ar' && o.nameAr ? o.nameAr : o.nameEn);
   return `${lines
-    .map((l, index) => `${index + 1}. ${l.line.quantity} × ${name(l.entry.item)}${l.options.length ? ` (${l.options.map(name).join(', ')})` : ''} — ${money(l.total)}`)
-    .join('\n')}\n${lang === 'ar' ? 'المجموع' : 'Subtotal'}: ${money(subtotal)}`;
+    .map((l, index) => `${index + 1}. ${itemLine(l.line.quantity, `${name(l.entry.item)}${l.options.length ? ` (${l.options.map(name).join(lang === 'ar' ? '، ' : ', ')})` : ''}`, lang)} — ${money(l.total, lang)}`)
+    .join('\n')}\n${lang === 'ar' ? 'المجموع' : 'Subtotal'}: ${money(subtotal, lang)}`;
 };
 
 const STREET_WORD = /^(?:street|st\.?|road|rd\.?|avenue|ave\.?|lane|شارع|طريق|جادة)(?:\s|$)/i;
@@ -213,8 +216,10 @@ export const cartLine = (cart, catalogue, lang = 'en') => {
   const { lines, subtotal } = priceCart(cart, catalogue);
   if (!lines.length) return null;
   const name = (o) => (lang === 'ar' && o.nameAr ? o.nameAr : o.nameEn);
-  const items = lines.map((l) => `${l.line.quantity} × ${name(l.entry.item)}${l.options.length ? ` (${l.options.map(name).join(', ')})` : ''}`).join(lang === 'ar' ? '، ' : ', ');
-  return lang === 'ar' ? `بسلتك الحين: ${items}\nالمجموع: ${money(subtotal)}` : `In your cart now: ${items}\nSubtotal: ${money(subtotal)}`;
+  const items = lines
+    .map((l) => itemLine(l.line.quantity, `${name(l.entry.item)}${l.options.length ? ` (${l.options.map(name).join(lang === 'ar' ? '، ' : ', ')})` : ''}`, lang))
+    .join(lang === 'ar' ? '، ' : ', ');
+  return lang === 'ar' ? `بسلتك الحين: ${items}\nالمجموع: ${money(subtotal, 'ar')}` : `In your cart now: ${items}\nSubtotal: ${money(subtotal)}`;
 };
 
 const TOTAL_WORD = /\b(?:sub-?total|total|sum)\b|مجموع|[إا]جمالي|الحساب|حسابك/i;
@@ -341,8 +346,9 @@ export const withoutKnownAsks = (reply, known) =>
   withoutSentences(reply, (sentence) => /[?؟]/.test(sentence) && known.some((field) => ASKS[field]?.test(sentence)));
 
 /**
- * What items cost: one line each, the quantity times today's price ("20 × Falafel: 20 × 0.250 KWD = 5.000 KWD"),
- * and their sum when there are several. `lines` are { entry, quantity, options } with the chosen options.
+ * What items cost: one line each, the quantity times today's price ("20 × Falafel: 20 × 0.250 KWD = 5.000 KWD";
+ * in Arabic the name first, "فلافل × 20 = 5.000 د.ك (سعر الحبة 0.250 د.ك)"), and their sum when there are
+ * several. `lines` are { entry, quantity, options } with the chosen options.
  */
 /**
  * The model's reply without its sentences that give a price of the items the system quotes in its own line (`nos`,
@@ -363,10 +369,11 @@ export const quoteText = (lines, lang = 'en') => {
     const unit = round3(Number(entry.item.price) + options.reduce((total, o) => total + Number(o.extraPrice || 0), 0));
     const total = round3(unit * quantity);
     sum = round3(sum + total);
-    const label = `${name(entry.item)}${options.length ? ` (${options.map(name).join(', ')})` : ''}`;
+    const label = `${name(entry.item)}${options.length ? ` (${options.map(name).join(lang === 'ar' ? '، ' : ', ')})` : ''}`;
+    if (lang === 'ar') return quantity > 1 ? `${label} × ${quantity} = ${money(total, 'ar')} (سعر الحبة ${money(unit, 'ar')})` : `${label}: ${money(unit, 'ar')}`;
     return quantity > 1 ? `${quantity} × ${label}: ${quantity} × ${money(unit)} = ${money(total)}` : `${label}: ${money(unit)}`;
   });
-  if (lines.length > 1) rows.push(lang === 'ar' ? `المجموع: ${money(sum)}` : `Together: ${money(sum)}`);
+  if (lines.length > 1) rows.push(lang === 'ar' ? `المجموع: ${money(sum, 'ar')}` : `Together: ${money(sum)}`);
   return { text: rows.join('\n'), sum };
 };
 

@@ -42,14 +42,15 @@ const WORDS = {
     notes: (text) => `Notes: ${text}`,
   },
   ar: {
-    discount: (code, amount) => `الخصم (كود ${code}): −${money(amount)}`,
-    shortfall: (code, more) => `كود ${code} ما انحسب: أضف ${money(more)} عشان تستخدمه.`,
+    // No minus sign: in a right-to-left line it shows on the wrong side of the number. "الخصم" says it is taken off.
+    discount: (code, amount) => `الخصم (كود ${code}): ${money(amount, 'ar')}`,
+    shortfall: (code, more) => `كود ${code} ما انحسب: أضف ${money(more, 'ar')} عشان تستخدمه.`,
     deliveryOnly: (code) => `كود ${code} للتوصيل بس، فما انحسب.`,
-    fee: (amount) => `رسوم التوصيل: ${money(amount)}`,
+    fee: (amount) => `رسوم التوصيل: ${money(amount, 'ar')}`,
     freeFee: (code) => `رسوم التوصيل: مجاناً بكود ${code}`,
-    service: (amount) => `رسوم الخدمة: ${money(amount)}`,
-    tax: (amount) => `الضريبة: ${money(amount)}`,
-    total: (amount) => `الإجمالي: ${money(amount)}`,
+    service: (amount) => `رسوم الخدمة: ${money(amount, 'ar')}`,
+    tax: (amount) => `الضريبة: ${money(amount, 'ar')}`,
+    total: (amount) => `الإجمالي: ${money(amount, 'ar')}`,
     notes: (text) => `ملاحظات: ${text}`,
   },
 };
@@ -401,18 +402,18 @@ const dictionary = {
     tooManyMessages: 'وصلتني رسائل كثيرة منك في وقت قصير، فبوقف شوي. جرّب مرة ثانية بعد شوي، أو اطلب من موقعنا.',
     aiUnavailable: 'مساعد الطلبات غير متاح للحظات — جرّب مرة ثانية بعد قليل.',
     closed: (hours) => `المطعم مغلق حالياً.${hours ? ` أوقات العمل: ${hours}.` : ''} تقدر تقول لي طلبك وأجهزه لك أول ما نفتح.`,
-    minimumOrder: (min) => `الحد الأدنى للطلب ${money(min)} — أضيف لك شي ثاني؟`,
+    minimumOrder: (min) => `الحد الأدنى للطلب ${money(min, 'ar')} — أضيف لك شي ثاني؟`,
     pinNeeds: (area, building) =>
       `مشكور، وصلني موقعك. ${area && building ? 'في أي منطقة، وشنو رقم البيت أو المبنى؟' : area ? 'في أي منطقة؟ (مثلاً الفنطاس أو السالمية)' : 'شنو رقم البيت أو المبنى؟'}`,
     areaCheck: (area) => `للتأكيد، منطقتك *${area}*؟`,
     areaYes: 'إي نعم',
     areaNo: 'لا، منطقة ثانية',
     deliveryTerms: (area, fee, min) =>
-      `التوصيل إلى ${area}: ${fee === null ? 'رسوم التوصيل على حسب القطعة، أبينها لك أول ما تعطيني القطعة' : `رسوم التوصيل ${money(fee)}`}${min > 0 ? `، والحد الأدنى للطلب ${money(min)}` : ''}.`,
+      `التوصيل إلى ${area}: ${fee === null ? 'رسوم التوصيل على حسب القطعة، أبينها لك أول ما تعطيني القطعة' : `رسوم التوصيل ${money(fee, 'ar')}`}${min > 0 ? `، والحد الأدنى للطلب ${money(min, 'ar')}` : ''}.`,
     orderPlaced: (number, total, items) =>
-      `تم تأكيد الطلب ${number}.${items ? `\n${items}` : ''}\nالمجموع: ${money(total)}. المطبخ استلم الطلب وبخبرك هنا بكل جديد.`,
+      `تم تأكيد الطلب ${number}.${items ? `\n${items}` : ''}\nالمجموع: ${money(total, 'ar')}. المطبخ استلم الطلب وبخبرك هنا بكل جديد.`,
     payNow: (number, total, link, items, ways) =>
-      `تم حفظ الطلب ${number} — المجموع ${money(total)}.${items ? `\n${items}` : ''}\nادفع بأمان عن طريق ${waysText('ar', ways)} من هنا:\n${link}\n\nيبدأ المطبخ فور استلام الدفع.`,
+      `تم حفظ الطلب ${number} — المجموع ${money(total, 'ar')}.${items ? `\n${items}` : ''}\nادفع بأمان عن طريق ${waysText('ar', ways)} من هنا:\n${link}\n\nيبدأ المطبخ فور استلام الدفع.`,
     welcome: 'هلا والله ومرحبا فيك في مدورة! 👋 تقدر تطلب بالكتابة أو برسالة صوتية. شنو تحب تسوي؟',
     menuPrompt: 'شلون أقدر أخدمك؟',
     menuButton: 'القائمة',
@@ -487,7 +488,7 @@ const dictionary = {
     paymentPageDown: 'ما قدرنا نفتح صفحة الدفع الحين، فما تم تسجيل الطلب وما انخصم شي. هذا طلبك مرة ثانية، أكده بعد شوي:',
     reviewChanged: 'صار تغيير على طلبك من بعد الملخص (سعر أو رسوم أو صنف ما عاد متوفر)، فما تم تسجيله. هذا طلبك مثل ما هو الحين:',
     reviewOutdated: 'هالزر حق ملخص قديم. هذا طلبك مثل ما هو الحين:',
-    totalChanged: (n, shown, real, contact) => `طلبك ${n} يحتاج مراجعة السعر. نظام المطعم حسبه ${money(real)}، وفي ملخصك كان ${money(shown)}. انتظر الفريق يراجع السعر قبل لا تدفع أو تطلب مرة ثانية.${contact ? ` تقدر تتصل علينا على ${contact}.` : ''}`,
+    totalChanged: (n, shown, real, contact) => `طلبك ${n} يحتاج مراجعة السعر. نظام المطعم حسبه ${money(real, 'ar')}، وفي ملخصك كان ${money(shown, 'ar')}. انتظر الفريق يراجع السعر قبل لا تدفع أو تطلب مرة ثانية.${contact ? ` تقدر تتصل علينا على ${contact}.` : ''}`,
     priceNotConfirmed: (contact = null) =>
       `نظام المطعم حسب الطلب بسعر غير اللي في الملخص، فما تم تسجيله وما انخصم شي. جرّب مرة ثانية بعد شوي.${contact ? ` وتقدر تتصل علينا على ${contact}.` : ''}`,
     orderPendingCheck: (contact = null) =>
@@ -536,7 +537,7 @@ const dictionary = {
     feedbackThanks: 'شكراً على ملاحظاتك — توصل للفريق مباشرة. نشوفك المرة الجاية!',
     lastOrderStatus: (n, status) => `آخر طلب لك ${n} حالته الآن: ${dictionary.ar.statusLabel[status] || status}.`,
     awaitingPayment: (n, total, link, ways) =>
-      `آخر طلب لك ${n} حالته الآن: ينتظر الدفع. المطبخ يبدأ أول ما يتم الدفع.${link ? `\nادفع${Number.isFinite(total) ? ` ${money(total)}` : ''} بأمان عن طريق ${waysText('ar', ways)} من هني:\n${link}` : ''}`,
+      `آخر طلب لك ${n} حالته الآن: ينتظر الدفع. المطبخ يبدأ أول ما يتم الدفع.${link ? `\nادفع${Number.isFinite(total) ? ` ${money(total, 'ar')}` : ''} بأمان عن طريق ${waysText('ar', ways)} من هني:\n${link}` : ''}`,
     noOrders: (contact = null) => `ما لقيت طلب قريب من هالرقم.${contact ? ` إذا طلبت قبل، اتصل علينا على ${contact} وتأكد من طلبك.` : ' إذا طلبت قبل، تأكد من المطعم لو سمحت.'}`,
     cartCleared: 'السلة فاضية الحين. شنو تبي تطلب؟',
     cartIntro: 'هذي سلتك:',

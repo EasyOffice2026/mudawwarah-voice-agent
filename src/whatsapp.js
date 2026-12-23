@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { config, isWhatsappConfigured } from './config.js';
 import * as support from './support.js';
+import { rtl } from './rtl.js';
 
 const graphBase = () => `https://graph.facebook.com/${config.whatsapp.apiVersion}`;
 const auth = () => ({ Authorization: `Bearer ${config.whatsapp.token}` });
@@ -41,7 +42,7 @@ const send = async (payload, options = {}) => {
  * keeps the message out of the inbox (the owner's daily report: its sales figures are not for every staff member).
  */
 export const sendText = (to, text, { author = null, inbox = true } = {}) =>
-  send({ to, type: 'text', text: { body: truncate(text, 4096), preview_url: false } }, { author, inbox });
+  send({ to, type: 'text', text: { body: truncate(rtl(text), 4096), preview_url: false } }, { author, inbox });
 
 /**
  * An approved message template ({ name, language, params }): the only message WhatsApp delivers to a number that
@@ -55,7 +56,7 @@ export const sendTemplate = (to, { name, language, params = [] }) =>
       template: {
         name,
         language: { code: language },
-        ...(params.length ? { components: [{ type: 'body', parameters: params.map((text) => ({ type: 'text', text: String(text) })) }] } : {}),
+        ...(params.length ? { components: [{ type: 'body', parameters: params.map((text) => ({ type: 'text', text: rtl(String(text)) })) }] } : {}),
       },
     },
     { inbox: false },
@@ -68,7 +69,7 @@ export const sendButtons = (to, text, buttons) =>
     type: 'interactive',
     interactive: {
       type: 'button',
-      body: { text: truncate(text, 1024) },
+      body: { text: truncate(rtl(text), 1024) },
       action: {
         buttons: buttons.slice(0, 3).map((b) => ({ type: 'reply', reply: { id: b.id, title: truncate(b.title, 20) } })),
       },
@@ -87,7 +88,7 @@ export const sendList = (to, text, buttonText, sections) =>
     type: 'interactive',
     interactive: {
       type: 'list',
-      body: { text: truncate(text, 1024) },
+      body: { text: truncate(rtl(text), 1024) },
       action: {
         button: truncate(buttonText, 20),
         sections: sections.map((section) => ({
@@ -95,7 +96,7 @@ export const sendList = (to, text, buttonText, sections) =>
           rows: section.rows.map((row) => ({
             id: truncate(row.id, 200),
             title: truncate(row.title, 24),
-            ...(row.description ? { description: truncate(row.description, 72) } : {}),
+            ...(row.description ? { description: truncate(rtl(row.description), 72) } : {}),
           })),
         })),
       },
@@ -113,7 +114,7 @@ export const sendProductList = (to, { catalogId, header, body, sections }) =>
     interactive: {
       type: 'product_list',
       header: { type: 'text', text: truncate(header, 60) },
-      body: { text: truncate(body, 1024) },
+      body: { text: truncate(rtl(body), 1024) },
       action: {
         catalog_id: catalogId,
         sections: sections.map((section) => ({
@@ -134,7 +135,7 @@ export const sendCatalog = (to, { body, thumbnailId }) =>
     type: 'interactive',
     interactive: {
       type: 'catalog_message',
-      body: { text: truncate(body, 1024) },
+      body: { text: truncate(rtl(body), 1024) },
       action: { name: 'catalog_message', ...(thumbnailId ? { parameters: { thumbnail_product_retailer_id: thumbnailId } } : {}) },
     },
   });
@@ -147,7 +148,7 @@ export const sendFlow = (to, { flowId, header, body, cta, screen, token, mode = 
     interactive: {
       type: 'flow',
       header: { type: 'text', text: truncate(header, 60) },
-      body: { text: truncate(body, 1024) },
+      body: { text: truncate(rtl(body), 1024) },
       action: {
         name: 'flow',
         parameters: {
@@ -170,7 +171,7 @@ export const sendCtaUrl = (to, { body, button, url }) =>
     type: 'interactive',
     interactive: {
       type: 'cta_url',
-      body: { text: truncate(body, 1024) },
+      body: { text: truncate(rtl(body), 1024) },
       action: { name: 'cta_url', parameters: { display_text: truncate(button, 20), url } },
     },
   });
@@ -216,7 +217,7 @@ export const sendLocation = (to, { lat, lng, name, address }) =>
   send({ to, type: 'location', location: { latitude: lat, longitude: lng, name: truncate(name || '', 1000), address: truncate(address || '', 1000) } });
 
 /** Sends a publicly reachable image (JPEG/PNG, max 5 MB) by link. */
-export const sendImage = (to, link, caption) => send({ to, type: 'image', image: { link, caption: truncate(caption || '', 1024) } });
+export const sendImage = (to, link, caption) => send({ to, type: 'image', image: { link, caption: truncate(rtl(caption || ''), 1024) } });
 
 export const markAsRead = async (messageId) => {
   if (!isWhatsappConfigured() || !messageId) return;

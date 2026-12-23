@@ -249,7 +249,7 @@ test('4. "how much is 20 falafel" gets 6.000 from the menu; "total with delivery
   // Arabic, area not known yet: asked first, then the full total.
   Object.assign(sessions.get(PHONE), { lang: 'ar', customer: { name: NAME }, confirmedZones: [] });
   const ask = await say('كم الحساب مع التوصيل؟', turn('ar', 'الحساب 3.800 دينار', { action: 'show_total' }));
-  assert.equal(ask.text, '1. 2 × شاورما دجاج (ثوم) — 3.000 KWD\n2. 1 × فلافل — 0.300 KWD\n3. 1 × كولا — 0.500 KWD\nالمجموع: 3.800 KWD\n\nرسوم التوصيل تعتمد على منطقتك. بأي منطقة أنت؟ وأقول لك الحساب كامل مع التوصيل.');
+  assert.equal(ask.text, '1. شاورما دجاج (ثوم) × 2 — 3.000 د.ك\n2. فلافل × 1 — 0.300 د.ك\n3. كولا × 1 — 0.500 د.ك\nالمجموع: 3.800 د.ك\n\nرسوم التوصيل تعتمد على منطقتك. بأي منطقة أنت؟ وأقول لك الحساب كامل مع التوصيل.');
 });
 
 // 5. A normal question after a complaint; an order sent before the agreed 5:00.
@@ -316,7 +316,7 @@ test('a price said by the model is said once when the bot quotes it; a price of 
   assert.equal(once.text, 'Good choice!\n\n20 × Falafel: 20 × 0.300 KWD = 6.000 KWD\n\nShall I add them to your cart?');
 
   const ar = await say('بكم الكولا؟', turn('ar', 'الكولا بـ 0.500 دينار.', { quote: [{ item: 3, quantity: 1, options: [] }] }));
-  assert.equal(ar.text, 'كولا: 0.500 KWD\n\nأضيفه لسلتك؟');
+  assert.equal(ar.text, 'كولا: 0.500 د.ك\n\nأضيفه لسلتك؟');
 
   // The sentence also prices the shawarma, which the bot does not quote: it stays, so no price is lost.
   const both = await say('how much is a cola and a shawarma?', turn('en', 'The shawarma is 1.500 KWD and a cola 0.500 KWD.', { quote: [{ item: 3, quantity: 1, options: [] }] }));

@@ -139,7 +139,7 @@ test('Arabic: "بكم الفلافل" gets the price in Arabic', async () => {
   start({ lang: 'ar' });
   modelTurns.push(turn('ar', 'حاضر', { quote: [{ item: 2, quantity: 1, options: [] }] }));
   await handleInbound({ phone: PHONE, text: 'بكم الفلافل' });
-  assert.match(last().text, /فلافل: 0\.300 KWD\n\nأضيفه لسلتك؟/);
+  assert.match(last().text, /فلافل: 0\.300 د\.ك\n\nأضيفه لسلتك؟/);
 });
 
 test('an item whose price was not shown yet is quoted first; once shown (or on the menu) it is added at once', async () => {

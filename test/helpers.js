@@ -87,15 +87,20 @@ export const mockFetch = (routes) => {
 };
 
 export const bodyOf = (call) => JSON.parse(call.init.body);
+/**
+ * The words of a message without the direction marks Arabic lines with numbers get (src/rtl.js): tests about what
+ * is said compare the words; test/rtl.test.js and the raw `body` show the marks.
+ */
+export const unmarked = (text) => (typeof text === 'string' ? text.replace(/[\u200E\u200F]/g, '') : text);
 /** Every outbound message with its readable text: body, button prompt or photo caption. */
 export const sentMessages = (calls) =>
   calls
     .filter((c) => c.url.includes('/12345/messages'))
     .map(bodyOf)
     .filter((b) => b.type !== undefined)
-    .map((b) => ({ to: b.to, type: b.type, text: b.text?.body ?? b.interactive?.body?.text ?? b.image?.caption ?? '', body: b }));
+    .map((b) => ({ to: b.to, type: b.type, text: unmarked(b.text?.body ?? b.interactive?.body?.text ?? b.image?.caption ?? ''), body: b }));
 export const sentTexts = (calls) =>
-  calls.filter((c) => c.url.includes('/12345/messages')).map((c) => bodyOf(c)).filter((b) => b.type === 'text').map((b) => ({ to: b.to, text: b.text.body }));
+  calls.filter((c) => c.url.includes('/12345/messages')).map((c) => bodyOf(c)).filter((b) => b.type === 'text').map((b) => ({ to: b.to, text: unmarked(b.text.body) }));
 
 // Loaded after the settings above are in place (a static import would read the configuration first).
 const sessionsModule = await import('../src/sessions.js');
