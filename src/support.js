@@ -27,8 +27,27 @@ export const isEnabled = () => Boolean(config.support.key);
 const digits = (value) => String(value ?? '').replace(/\D/g, '');
 // Within what the website accepts (its supportLogSchema), which refuses a whole batch over one field too long.
 const short = (value, max) => (value == null || value === '' ? null : String(value).trim().slice(0, max) || null);
+// The website takes an entry only with an id of 1 to 200 characters (once trimmed), and refuses the whole batch
+// over one without. A missing, blank or non-text id gets a new one; one too long becomes a hash of itself, so a
+// copy sent twice keeps one id and is still taken once.
+const safeId = (value) => {
+  const id = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+  if (!id) return crypto.randomUUID();
+  return id.length <= 200 ? id : `h:${crypto.createHash('sha256').update(id).digest('hex')}`;
+};
 const load = () => {
-  if (!queue) queue = storage.readJson(FILE, []);
+  if (!queue) {
+    const saved = storage.readJson(FILE, []);
+    // Copies saved before every entry had an id get one here, before they are ever sent.
+    let fixed = false;
+    queue = (Array.isArray(saved) ? saved : []).filter((entry) => entry && typeof entry === 'object').map((entry) => {
+      const id = safeId(entry.id);
+      if (id === entry.id) return entry;
+      fixed = true;
+      return { ...entry, id };
+    });
+    if (fixed) persist();
+  }
   return queue;
 };
 const persist = () => storage.writeJson(FILE, queue);
@@ -44,16 +63,18 @@ const kick = (ms) => {
 
 /**
  * Queues one entry for the inbox: { phone, name, direction: INBOUND | OUTBOUND, kind: MESSAGE | NOTE | COMPLAINT |
- * HANDOFF, body, waMessageId, author, ref, orderNumber }. The id lets the website take a copy sent twice once.
+ * HANDOFF, body, waMessageId, author, ref, orderNumber }. The id lets the website take a copy sent twice once; every
+ * entry has one (safeId), also when the caller passes none or an undefined one.
  */
 export const record = (entry) => {
   if (!isEnabled() || !entry?.phone) return;
   load().push({
-    id: entry.id || crypto.randomUUID(),
     at: new Date().toISOString(),
     direction: 'INBOUND',
     kind: 'MESSAGE',
     ...entry,
+    // After the spread: { id: undefined } from a caller must not wipe it out.
+    id: safeId(entry.id),
     phone: digits(entry.phone),
     body: String(entry.body ?? '').slice(0, 4000),
     name: short(entry.name, 120),

@@ -206,7 +206,7 @@ test('3b. cancel with CANCEL_UNPAID_ORDERS on: asked to confirm, cancelled by th
   assert.equal(cancelCalls().length, 0);
 
   const done = await tap(`cancel:yes:${ORDER}`, 'Yes, cancel it');
-  assert.equal(done.text, `Order ${NUMBER} is cancelled. Nothing was charged, and its payment link no longer works.`);
+  assert.equal(done.text, `Order ${NUMBER} is cancelled. Please don't use its old payment link. If you already paid by mistake, our team will refund you.`);
   assert.equal(cancelCalls().length, 1);
   assert.deepEqual(bodyOf(cancelCalls()[0]), { phone: PHONE });
   assert.equal(orders.get(ORDER), null);

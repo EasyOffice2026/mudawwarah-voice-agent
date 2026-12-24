@@ -144,7 +144,7 @@ test('an unpaid order: "Cancel order N?" with buttons tied to it; Yes cancels th
   assert.equal(call.init.headers['X-Support-Key'], 'bot-key-for-tests');
   assert.ok(call.init.headers['X-Tenant'] !== undefined);
   assert.deepEqual(bodyOf(call), { phone: PHONE });
-  assert.equal(toCustomer().at(-1), `Order ${NUMBER} is cancelled. Nothing was charged, and its payment link no longer works.`);
+  assert.equal(toCustomer().at(-1), `Order ${NUMBER} is cancelled. Please don't use its old payment link. If you already paid by mistake, our team will refund you.`);
   assert.equal(orders.get(ORDER), null, 'no more status messages or payment reminders for it');
   assert.equal(toKitchen().length, 0, 'a plain cancel needs no one');
   assert.ok(support.queued().some((e) => e.kind === 'NOTE' && e.body.includes(`Order ${NUMBER} cancelled`)));
@@ -164,7 +164,7 @@ test('a typed yes right after the question cancels; a no keeps the order; Arabic
   await askCancel('ar', 'لا والله أبي ألغيه');
   await handleInbound({ phone: PHONE, text: 'إي' });
   assert.equal(cancelCalls().length, 1);
-  assert.equal(toCustomer().at(-1), `الطلب ${NUMBER} انلغى. ما انخصم منك شي، ورابط الدفع ما يشتغل بعد.`);
+  assert.equal(toCustomer().at(-1), `الطلب ${NUMBER} انلغى. لا تستخدم رابط الدفع القديم لو سمحت. إذا دفعت بالغلط، فريقنا بيرجع لك المبلغ.`);
 });
 
 test('the kitchen has it: no question and no cancel; an urgent alert, and the team helps in this chat', async () => {

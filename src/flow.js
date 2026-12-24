@@ -1142,7 +1142,9 @@ const cancelOrderReply = async (session, text) => {
 /**
  * The answer to "Do you want to cancel order N?" (its buttons, or a plain yes or no right after it). Yes asks the
  * website to cancel (mdawra.cancelUnpaid), which checks the payment with the gateway first and cancels only an
- * order not paid. What it says is what the customer is told: cancelled (tracking stops; the link is dead), already
+ * order not paid. What it says is what the customer is told: cancelled (tracking stops; the customer is asked not to
+ * use the old link, which the payment gateway may still take until it expires, and told a payment made by mistake is
+ * refunded: the website marks such a payment for a refund), already
  * paid or with the kitchen (not cancelled: the team is alerted and helps in this chat), or no answer (the team
  * checks). This is the only place an order is ever cancelled.
  */
