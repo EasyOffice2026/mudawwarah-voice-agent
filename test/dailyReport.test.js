@@ -76,6 +76,38 @@ test('off while DAILY_REPORT_TO is empty: the website is not even asked', async 
   assert.equal(calls.length, 0);
 });
 
+// The client's choice for launch: no nightly report for now (DAILY_REPORT_TO left empty).
+test('DAILY_REPORT_TO empty: nothing is ever sent, over two whole days, with the key, a template and the timer set', async (t) => {
+  logged(t);
+  Object.assign(config.dailyReport, { to: [], template: 'daily_report', templateLang: 'en' });
+  mock.timers.reset();
+  mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: AT - 12 * 60 * MIN });
+  // The service starting: no timer is set, so two days of clock time run nothing.
+  dailyReport.start();
+  mock.timers.tick(48 * 60 * MIN);
+  // A check every 10 minutes anyway, through both report times and the 3 hours after them.
+  for (let now = AT - 12 * 60 * MIN; now <= AT + 36 * 60 * MIN; now += 10 * MIN) {
+    assert.equal((await dailyReport.tick({ now })).state, 'off');
+  }
+  await Promise.resolve();
+  assert.equal(calls.length, 0, 'neither the website nor WhatsApp is called');
+  assert.equal(notices.queued().length, 0);
+  assert.equal(dailyReport.get('2026-12-23'), null);
+  assert.equal(fs.existsSync(path.join(dir, 'daily-report.json')), false, 'nothing is written for any day');
+});
+
+test('DAILY_REPORT_TO unset, empty or only separators reads as no numbers', async () => {
+  const { execFileSync } = await import('child_process');
+  for (const value of [undefined, '', ' ', ' , ; ']) {
+    const env = { ...process.env, DAILY_REPORT_TIME: '', DAILY_REPORT_LANG: '', DAILY_REPORT_TEMPLATE: '', DAILY_REPORT_TEMPLATE_LANG: '' };
+    if (value === undefined) delete env.DAILY_REPORT_TO;
+    else env.DAILY_REPORT_TO = value;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', "const { config } = await import('./src/config.js'); console.log(JSON.stringify(config.dailyReport.to))"], { env, encoding: 'utf8' });
+    // dotenv may print a line of its own first.
+    assert.deepEqual(JSON.parse(out.trim().split(/\r?\n/).pop()), [], JSON.stringify(value));
+  }
+});
+
 test('at 23:30 Kuwait time the day\'s text goes to every number, once, and never into the inbox', async (t) => {
   logged(t);
   // 23:29: not yet.

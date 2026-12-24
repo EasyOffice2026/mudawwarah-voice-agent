@@ -784,7 +784,7 @@ test('place_order with missing details asks for them instead of calling the API'
   assert.equal(createdOrders.length, 0);
   // Only the system speaks: the model's "Placing it." must not appear next to "I still need…". The cart changed in
   // this message, so it is shown above what is missing.
-  assert.equal(sentTexts(calls)[0].text, 'In your cart now: 4 × Cola\nSubtotal: 2.000 KWD\n\nBefore I place the order I still need: your name, delivery or pickup, how you want to pay.');
+  assert.equal(sentTexts(calls)[0].text, '4 × Cola: 4 × 0.500 KWD = 2.000 KWD\n\nIn your cart now: 4 × Cola\nSubtotal: 2.000 KWD\n\nBefore I place the order I still need: your name, delivery or pickup, how you want to pay.');
 });
 
 test('the message that completes the order details brings the summary, not another question', async () => {
@@ -1235,7 +1235,7 @@ test('a customer who orders again instead of rating is served: the message is ne
   Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', feedback: { orderId: 'order-9', stage: 'RATING' } });
   modelTurns.push(turn('en', 'Two shawarma with garlic, added.', { add: [{ item: 1, quantity: 2, options: ['1a'] }] }));
   await handleInbound({ phone: PHONE, text: 'I want 2 shawarma with garlic please' });
-  assert.equal(sentTexts(calls).at(-1).text, 'Two shawarma with garlic, added.\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
+  assert.equal(sentTexts(calls).at(-1).text, 'Two shawarma with garlic, added.\n\n2 × Chicken Shawarma (Garlic): 2 × 1.500 KWD = 3.000 KWD\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
   assert.equal(sessions.get(PHONE).feedback, null);
   assert.deepEqual(orders.listFeedback(), []);
 
@@ -1464,7 +1464,7 @@ test('an item the customer did not ask for is not added: the model is asked agai
     assert.equal(prompts.length, 4, 'the model was asked a second time for that message');
     assert.equal(prompts[3].messages.at(-1).role, 'system');
     assert.match(prompts[3].messages.at(-1).content, /did not ask for "Cola"/);
-    assert.equal(sentTexts(calls).at(-1).text, 'I added 2 Chicken Shawarma with garlic. Anything else?\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
+    assert.equal(sentTexts(calls).at(-1).text, 'I added 2 Chicken Shawarma with garlic. Anything else?\n\n2 × Chicken Shawarma (Garlic): 2 × 1.500 KWD = 3.000 KWD\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
   } finally {
     console.warn = realWarn;
   }
@@ -1479,7 +1479,7 @@ test('when the model insists, the unasked item stays out, the customer is told, 
     modelTurns.push(turn('en', 'Added 2 shawarma and a drink.', both), turn('en', 'Added 2 shawarma and a drink.', both), turn('en', 'Added a Cola.', { add: [{ item: 2, quantity: 1, options: [] }] }));
     await handleInbound({ phone: PHONE, text: '2 chicken shawarma with garlic' });
     assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
-    assert.equal(sentTexts(calls).at(-1).text, 'Added 2 shawarma and a drink.\n\nI did not add Cola to your cart, because I am not sure you asked for it. Reply "yes" if you want it.\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
+    assert.equal(sentTexts(calls).at(-1).text, 'Added 2 shawarma and a drink.\n\nI did not add Cola to your cart, because I am not sure you asked for it. Reply "yes" if you want it.\n\n2 × Chicken Shawarma (Garlic): 2 × 1.500 KWD = 3.000 KWD\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
 
     // "yes" answers what was just said, so the cola goes in without a second question to the model.
     await handleInbound({ phone: PHONE, text: 'yes' });
@@ -2141,13 +2141,13 @@ test('the subtotal the customer reads is worked out from the cart, whatever sum 
     // The live run: 1.300 was quoted for a cart of 1.100, then 2.250 for a cart of 2.050.
     modelTurns.push(turn('en', 'I added 2 Super MIX and 1 Pepsi. Your subtotal is 1.300 KWD. Would you like anything else?', { add: [{ item: 3, quantity: 2, options: [] }, { item: 4, quantity: 1, options: [] }] }));
     await handleInbound({ phone: PHONE, text: '2 Super MIX and 1 Pepsi' });
-    assert.equal(lastTo().text, 'I added 2 Super MIX and 1 Pepsi. Would you like anything else?\n\nIn your cart now: 2 × Super MIX, 1 × Pepsi\nSubtotal: 1.100 KWD');
+    assert.equal(lastTo().text, 'I added 2 Super MIX and 1 Pepsi. Would you like anything else?\n\n2 × Super MIX: 2 × 0.450 KWD = 0.900 KWD\nPepsi: 0.200 KWD\n\nIn your cart now: 2 × Super MIX, 1 × Pepsi\nSubtotal: 1.100 KWD');
     assert.match(prompts[0].messages[0].content, /Never work out or state a subtotal, a total or any sum of prices yourself/);
     assert.doesNotMatch(prompts[0].messages[0].content, /confirm what was added and the cart subtotal/);
 
     modelTurns.push(turn('en', 'I added 1 Chicken fillet, so your subtotal is now 2.250 KWD.', { add: [{ item: 5, quantity: 1, options: [] }] }));
     await handleInbound({ phone: PHONE, text: 'add 1 chicken fillet' });
-    assert.equal(lastTo().text, 'In your cart now: 2 × Super MIX, 1 × Pepsi, 1 × Chicken fillet\nSubtotal: 2.050 KWD');
+    assert.equal(lastTo().text, 'Chicken fillet: 0.950 KWD\n\nIn your cart now: 2 × Super MIX, 1 × Pepsi, 1 × Chicken fillet\nSubtotal: 2.050 KWD');
 
     // The second Pepsi makes it 2.250, and this time that is the real amount.
     modelTurns.push(turn('en', 'Added one more Pepsi. Anything else?', { add: [{ item: 4, quantity: 2, options: [] }] }));

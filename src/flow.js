@@ -1749,9 +1749,12 @@ export const runAgent = async (session, text) => {
   if (!ownLang && (result.lang === 'ar' || result.lang === 'en')) session.lang = result.lang;
   // Prices first (the client's review of real chats): a new item goes into the cart only once the customer has seen
   // its price, and never from a question about the price ("how much is 20 falafel"). Such an item is quoted in
-  // fixed words instead, and "shall I add it?" waits for their yes (pendingAddReply).
+  // fixed words instead, and "shall I add it?" waits for their yes (pendingAddReply). With PRICE_BEFORE_ADD=false
+  // it goes into the cart at once, and its price is said in fixed words above the cart (addedPrice): the cart line
+  // only gives the subtotal, which does not say what the new item costs once something else is in the cart.
   const priceAsked = asksPrice(text);
   const held = [];
+  const addedAtOnce = [];
   {
     const shown = new Set(session.pricesShown || []);
     const inCart = new Set((session.cart || []).map((l) => l.menuItemId));
@@ -1760,7 +1763,10 @@ export const runAgent = async (session, text) => {
       const entry = catalogue.items.find((c) => c.no === add.item);
       const isNew = Boolean(entry) && Math.round(Number(add.quantity)) > 0 && !inCart.has(entry.item.id);
       if (isNew && (priceAsked || (config.priceBeforeAdd && !shown.has(entry.item.id)))) held.push(add);
-      else keep.push(add);
+      else {
+        keep.push(add);
+        if (isNew && !shown.has(entry.item.id)) addedAtOnce.push(entry);
+      }
     }
     if (held.length) result = { ...result, add: keep, action: result.action === 'place_order' ? 'none' : result.action };
   }
@@ -1777,6 +1783,19 @@ export const runAgent = async (session, text) => {
   const detailsBefore = JSON.stringify([session.customer, session.orderType, session.paymentMethod, session.pickupLocationId]);
   const { cart, missingOptions } = applyCartChanges(session.cart, result, catalogue);
   session.cart = cart;
+  // The price of each item that went in at once without its price shown first, as it stands in the cart now.
+  const addedPrice = (() => {
+    const lines = addedAtOnce
+      .filter((entry, i, all) => all.indexOf(entry) === i)
+      .map((entry) => {
+        const line = session.cart.find((l) => l.menuItemId === entry.item.id);
+        return line ? { entry, quantity: line.quantity, options: entry.options.filter((o) => (line.optionIds || []).includes(o.id)) } : null;
+      })
+      .filter(Boolean);
+    if (!lines.length) return null;
+    markShown(session, lines.map((l) => l.entry.item.id));
+    return lines.map((l) => quoteText([l], session.lang).text).join('\n');
+  })();
   // "Can I pay cash?" under the order summary is a question, not a yes: whatever the model answers, it can only
   // bring the summary again (which says that way of paying is not available), never place the order.
   applyCustomerDetails(session, result, { onlinePayment, allowed: paymentChoices(settings) });
@@ -1875,7 +1894,7 @@ export const runAgent = async (session, text) => {
   // Nor ask again for what this chat already knows (the area, the address, the branch, the problem).
   const unasked2 = withoutKnownAsks(priced.text, knownFields(session, zones));
   // A price the system quotes itself below is said once, in its line: the model's sentence with it is left out.
-  const lead = withoutQuotedPrices(unasked2.text || (said.removed && !priced.removed && !unasked2.removed && !session.cart.length ? unclaimed.text : ''), catalogue, toQuote.map((a) => a.item)).text;
+  const lead = withoutQuotedPrices(unasked2.text || (said.removed && !priced.removed && !unasked2.removed && !session.cart.length ? unclaimed.text : ''), catalogue, [...toQuote.map((a) => a.item), ...(addedPrice ? addedAtOnce.map((entry) => entry.no) : [])]).text;
   const cartNote = session.cart.length && (cartChanged || said.removed || priced.removed) ? cartLine(session.cart, catalogue, session.lang) : null;
   // The system's prices: what the customer asked about or the model added before showing it, and in place of a
   // wrong price, the real one of the items it named.
@@ -1927,6 +1946,7 @@ export const runAgent = async (session, text) => {
   if (promoNote) parts.push(promoNote);
   if (notAddedNote) parts.push(notAddedNote);
   // Left out again below where the reply shows the cart or the summary anyway.
+  if (addedPrice) parts.push(addedPrice);
   if (cartNote) parts.push(cartNote);
   if (areaNote) parts.push(areaNote);
   if (areaAsk) parts.push(areaAsk);
@@ -1962,7 +1982,7 @@ export const runAgent = async (session, text) => {
     }
   }
   const withoutNotes = () => {
-    for (const note of [cartNote, areaNote]) if (note && parts.includes(note)) parts.splice(parts.indexOf(note), 1);
+    for (const note of [addedPrice, cartNote, areaNote]) if (note && parts.includes(note)) parts.splice(parts.indexOf(note), 1);
   };
   switch (action) {
     case 'show_menu':

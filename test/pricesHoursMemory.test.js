@@ -164,6 +164,42 @@ test('an item whose price was not shown yet is quoted first; once shown (or on t
   assert.ok(sessions.get(PHONE).cart.some((l) => l.menuItemId === 'item-falafel'));
 });
 
+// The client's choice for launch (PRICE_BEFORE_ADD=false): "add X" goes into the cart at once, and the reply still
+// says what the new item costs, so the customer never adds something without seeing its price.
+test('PRICE_BEFORE_ADD=false: "add 2 falafel" goes into the cart at once, and the reply shows its price (English)', async () => {
+  config.priceBeforeAdd = false;
+  start();
+  modelTurns.push(turn('en', 'Added 2 falafel!', { add: [{ item: 2, quantity: 2, options: [] }] }));
+  await handleInbound({ phone: PHONE, text: 'add 2 falafel' });
+  assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-falafel', quantity: 2, optionIds: [] }]);
+  const reply = last();
+  assert.deepEqual(buttonIds(reply).filter((id) => id.startsWith('add:')), [], 'no "shall I add it?" question');
+  assert.doesNotMatch(reply.text, /Shall I add/);
+  assert.match(reply.text, /2 × Falafel: 2 × 0\.300 KWD = 0\.600 KWD/);
+  assert.match(reply.text, /In your cart now: 2 × Falafel\nSubtotal: 0\.600 KWD/);
+
+  // With something already in the cart, the subtotal alone would not say what the new item costs.
+  modelTurns.push(turn('en', 'Done, one cola added.', { add: [{ item: 3, quantity: 1, options: [] }] }));
+  await handleInbound({ phone: PHONE, text: 'add a cola' });
+  assert.equal(sessions.get(PHONE).cart.length, 2);
+  assert.match(last().text, /Cola: 0\.500 KWD/);
+  assert.match(last().text, /In your cart now: 2 × Falafel, 1 × Cola\nSubtotal: 1\.100 KWD/);
+});
+
+test('PRICE_BEFORE_ADD=false: "زيد 2 فلافل" goes into the cart at once, and the reply shows its price in د.ك (Arabic)', async () => {
+  config.priceBeforeAdd = false;
+  start({ lang: 'ar', cart: [{ menuItemId: 'item-cola', quantity: 1, optionIds: [] }] });
+  modelTurns.push(turn('ar', 'تم، ضفت لك فلافل.', { add: [{ item: 2, quantity: 2, options: [] }] }));
+  await handleInbound({ phone: PHONE, text: 'زيد 2 فلافل' });
+  assert.deepEqual(sessions.get(PHONE).cart.map((l) => [l.menuItemId, l.quantity]), [['item-cola', 1], ['item-falafel', 2]]);
+  const reply = last();
+  assert.deepEqual(buttonIds(reply).filter((id) => id.startsWith('add:')), []);
+  assert.doesNotMatch(reply.text, /أضيف(?:ه|هم) لسلتك/);
+  assert.doesNotMatch(reply.text, /KWD/);
+  assert.match(reply.text, /فلافل × 2 = 0\.600 د\.ك \(سعر الحبة 0\.300 د\.ك\)/);
+  assert.match(reply.text, /بسلتك الحين: كولا × 1، فلافل × 2\nالمجموع: 1\.100 د\.ك/);
+});
+
 test('"total with delivery" includes the delivery fee of the area: 4.800, not 3.800', async () => {
   // The live case: 3.800 of food and a 1.000 fee, and the customer was told 3.800.
   start({
