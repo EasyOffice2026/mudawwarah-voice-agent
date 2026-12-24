@@ -220,7 +220,7 @@ test('the service stops while an order is on its way to the website: after the r
   assert.deepEqual(await quietly(() => recover()), { ordersToCheck: 1, replayed: 0, askedAgain: 0 });
   assert.equal(textsTo(PHONE).length, 1, 'one message, about the order');
   assert.match(textsTo(PHONE)[0], /cannot tell yet whether your order went through/);
-  assert.match(textsTo(KITCHEN)[0], /^CHECK NEEDED: the website did not answer when Sara \(96550001111\) placed a WhatsApp order of 4\.000 KWD/);
+  assert.match(textsTo(KITCHEN)[0], /^CHECK NEEDED: the website did not answer when Sara \(96550001111\) placed a WhatsApp order of 4\.000\u00A0KWD/);
 
   // The same tap arriving again, and a new attempt to order: nothing more is sent to the website.
   assert.equal(inbox.accept({ id: 'wamid.yes', phone: PHONE, input: { replyId: button, text: 'Confirm order' } }), null);

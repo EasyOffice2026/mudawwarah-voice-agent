@@ -295,7 +295,7 @@ test('asked for pictures, the agent sends item photos with name and price before
   const out = sentMessages(calls).filter((m) => m.to === PHONE);
   assert.deepEqual(out.map((m) => m.type), ['image', 'text']);
   assert.equal(out[0].body.image.link, 'https://cdn.test/shawarma.png');
-  assert.equal(out[0].body.image.caption, '\u200Fشاورما دجاج — 1.500 د.ك');
+  assert.equal(out[0].body.image.caption, '\u200Fشاورما دجاج — 1.500\u00A0د.ك');
   assert.equal(out[1].text, 'هذي الصور، شرايك؟');
   assert.match(prompts[0].messages[0].content, /You CAN show photos/);
 });
@@ -393,14 +393,14 @@ test('the catalogue: the whole menu as text, then categories list → items with
   await handleInbound({ phone: PHONE, replyId: 'cat:cat-1:0', text: 'Mains' });
   const items = sentMessages(calls).at(-1);
   assert.match(items.text, /Mains — tap an item/);
-  assert.deepEqual(listOf(items).map((r) => [r.id, r.title, r.description]), [['item:item-shawarma', 'Chicken Shawarma', '1.500 KWD']]);
+  assert.deepEqual(listOf(items).map((r) => [r.id, r.title, r.description]), [['item:item-shawarma', 'Chicken Shawarma', '1.500\u00A0KWD']]);
 
   modelTurns.push(turn('en', 'Great choice! Garlic or tahini?'));
   await handleInbound({ phone: PHONE, replyId: 'item:item-shawarma', text: 'Chicken Shawarma' });
   assert.equal(prompts[0].messages.at(-1).content, "I'd like Chicken Shawarma");
   const out = sentMessages(calls).slice(-2);
   assert.deepEqual(out.map((m) => m.type), ['image', 'text']);
-  assert.equal(out[0].body.image.caption, 'Chicken Shawarma — 1.500 KWD');
+  assert.equal(out[0].body.image.caption, 'Chicken Shawarma — 1.500\u00A0KWD');
 });
 
 test('the menu in the chat is in the customer\'s language', async () => {
@@ -2154,7 +2154,7 @@ test('the subtotal the customer reads is worked out from the cart, whatever sum 
     await handleInbound({ phone: PHONE, text: 'add 1 more Pepsi' });
     assert.equal(lastTo().text, 'Added one more Pepsi. Anything else?\n\nIn your cart now: 2 × Super MIX, 2 × Pepsi, 1 × Chicken fillet\nSubtotal: 2.250 KWD');
     // The model reads next time what the customer was really told.
-    assert.match(sessions.get(PHONE).history.at(-1).content, /Subtotal: 2\.250 KWD$/);
+    assert.match(sessions.get(PHONE).history.at(-1).content, /Subtotal: 2\.250\u00A0KWD$/);
 
     // A sum the model offers without a change to the cart is replaced by the real one too.
     modelTurns.push(turn('en', 'Your total is 9.999 KWD so far. Shall I complete the order?'));

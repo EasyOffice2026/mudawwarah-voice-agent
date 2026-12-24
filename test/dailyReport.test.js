@@ -94,7 +94,8 @@ test('at 23:30 Kuwait time the day\'s text goes to every number, once, and never
   assert.deepEqual(sent.map((m) => m.to), [OWNER, PARTNER]);
   for (const m of sent) {
     assert.equal(m.type, 'text');
-    assert.equal(m.text.body, REPORT_EN);
+    // Each amount is joined to its currency by a no-break space, so a narrow bubble never splits them.
+    assert.equal(m.text.body, 'Daily report · Test Kitchen · All branches\n2026-12-23\nOrders: 12 · Sales: KWD\u00A048.250 · Average: KWD\u00A04.021');
   }
   // The sales figures are for the owner, not for every staff member who opens the inbox.
   assert.deepEqual(support.queued(), []);
@@ -192,7 +193,7 @@ test('DAILY_REPORT_LANG=ar asks the website for the Arabic text; sent with د.ك
   assert.match(reportCalls()[0].url, /lang=ar$/);
   // The website writes "KWD 48.250": in an Arabic line that becomes "48.250 د.ك", and each line with a number
   // starts with a right-to-left mark (src/rtl.js). The date line has nothing that could come apart.
-  assert.equal(whatsapp()[0].text.body, 'التقرير اليومي · مطبخ تجريبي · كل الفروع\n\u200F2026-12-23\n\u200Fالطلبات: 12 · المبيعات: 48.250 د.ك');
+  assert.equal(whatsapp()[0].text.body, 'التقرير اليومي · مطبخ تجريبي · كل الفروع\n\u200F2026-12-23\n\u200Fالطلبات: 12 · المبيعات: 48.250\u00A0د.ك');
 });
 
 test('24-hour window closed: the approved template goes instead, with the date and the report on one line', async (t) => {
@@ -207,7 +208,7 @@ test('24-hour window closed: the approved template goes instead, with the date a
   assert.deepEqual(message.template.language, { code: 'en_US' });
   const values = message.template.components[0].parameters.map((p) => p.text);
   assert.equal(values[0], '2026-12-23');
-  assert.equal(values[1], 'Daily report · Test Kitchen · All branches | 2026-12-23 | Orders: 12 · Sales: KWD 48.250 · Average: KWD 4.021');
+  assert.equal(values[1], 'Daily report · Test Kitchen · All branches | 2026-12-23 | Orders: 12 · Sales: KWD\u00A048.250 · Average: KWD\u00A04.021');
   assert.doesNotMatch(values[1], /[\n\t]| {4}/);
   assert.equal(support.queued().length, 0);
 });

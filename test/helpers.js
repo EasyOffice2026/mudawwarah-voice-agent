@@ -88,10 +88,11 @@ export const mockFetch = (routes) => {
 
 export const bodyOf = (call) => JSON.parse(call.init.body);
 /**
- * The words of a message without the direction marks Arabic lines with numbers get (src/rtl.js): tests about what
- * is said compare the words; test/rtl.test.js and the raw `body` show the marks.
+ * The words of a message without the direction marks Arabic lines with numbers get, and with a plain space for the
+ * no-break space between an amount and its currency (src/rtl.js): tests about what is said compare the words;
+ * test/rtl.test.js and the raw `body` show the marks and the no-break spaces.
  */
-export const unmarked = (text) => (typeof text === 'string' ? text.replace(/[\u200E\u200F]/g, '') : text);
+export const unmarked = (text) => (typeof text === 'string' ? text.replace(/[\u200E\u200F]/g, '').replace(/\u00A0/g, ' ') : text);
 /** Every outbound message with its readable text: body, button prompt or photo caption. */
 export const sentMessages = (calls) =>
   calls

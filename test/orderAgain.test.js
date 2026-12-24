@@ -365,13 +365,13 @@ test('Arabic "نفس الطلب": the last order and its summary name each item 
   await handleInbound({ phone: PHONE, text: 'نفس الطلب' });
   const asked = raw();
   assert.doesNotMatch(asked, /KWD/);
-  assert.match(asked, new RegExp(`${RLM}1\\. شاورما دجاج \\(ثوم، جبن إضافي\\) × 2 — 3\\.500 د\\.ك\\n${RLM}2\\. كولا × 1 — 0\\.500 د\\.ك\\n${RLM}المجموع: 4\\.000 د\\.ك`));
+  assert.match(asked, new RegExp(`${RLM}1\\. شاورما دجاج \\(ثوم، جبن إضافي\\) × 2 — 3\\.500\u00A0د\\.ك\\n${RLM}2\\. كولا × 1 — 0\\.500\u00A0د\\.ك\\n${RLM}المجموع: 4\\.000\u00A0د\\.ك`));
 
   await handleInbound({ phone: PHONE, replyId: 'again:same:order-9', text: 'نفس العنوان' });
   const summary = raw();
   assert.doesNotMatch(summary, /KWD/);
-  assert.match(summary, new RegExp(`${RLM}رسوم التوصيل: 0\\.750 د\\.ك\\n`));
-  assert.match(summary, new RegExp(`${RLM}الإجمالي: 4\\.750 د\\.ك`));
+  assert.match(summary, new RegExp(`${RLM}رسوم التوصيل: 0\\.750\u00A0د\\.ك\\n`));
+  assert.match(summary, new RegExp(`${RLM}الإجمالي: 4\\.750\u00A0د\\.ك`));
   for (const line of summary.split('\n').filter((l) => /\d/.test(l))) assert.ok(line.startsWith(RLM), line);
   assert.equal(created.length, 0);
 });

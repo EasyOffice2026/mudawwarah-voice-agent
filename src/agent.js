@@ -23,8 +23,13 @@ export const kuwaitMobile = (value) => {
   return /^[4569]\d{7}$/.test(digits) ? digits : null;
 };
 
-/** "1.500 KWD", or in Arabic "1.500 د.ك" (no Latin word among Arabic text and numbers: see rtl.js). */
-export const money = (value, lang = 'en') => `${Number(value).toFixed(3)} ${lang === 'ar' ? 'د.ك' : 'KWD'}`;
+/**
+ * "1.500 KWD", or in Arabic "1.500 د.ك" (no Latin word among Arabic text and numbers: see rtl.js). A no-break space
+ * between them, so a narrow WhatsApp bubble never wraps the currency onto the next line away from its amount.
+ */
+export const money = (value, lang = 'en') => `${Number(value).toFixed(3)}\u00A0${lang === 'ar' ? 'د.ك' : 'KWD'}`;
+/** The model's own text (its prompt and the catalogue) with plain spaces: the no-break space is for the phone only. */
+const plain = (text) => text.replace(/\u00A0/g, ' ');
 /** An item with its quantity: "2 × Falafel", and in Arabic the name first, "فلافل × 2", read right to left. */
 export const itemLine = (quantity, label, lang = 'en') => (lang === 'ar' ? `${label} × ${quantity}` : `${quantity} × ${label}`);
 const round3 = (value) => Number(Number(value).toFixed(3));
@@ -169,7 +174,7 @@ export const buildCatalogue = (categories) => {
       lines.push(line);
     }
   }
-  return { items, text: lines.join('\n') };
+  return { items, text: plain(lines.join('\n')) };
 };
 
 export const priceCart = (cart, catalogue) => {
@@ -585,7 +590,7 @@ export const systemPrompt = ({ settings, catalogue, session, restaurantName, onl
       ? `\nPICKUP BRANCHES (the customer collects the order; no address needed)\n${branchLines(branches, branchStatus)}\n- If the customer wants pickup, ask which branch unless ORDER DRAFT already has one (name the open ones briefly); put the chosen branch number in "pickupBranch" and set "orderType" to PICKUP. Match names loosely in Arabic or English ("الجهراء" = Al Jahra, "صباح الأحمد" = Sabah Al Ahmed). A pickup order needs NO address: once they choose pickup, never ask for area, block, street or building, even if "Still missing" below lists them (it was worked out before this message). A CLOSED branch cannot take the order now: say when it opens and suggest an open branch or delivery. They can also tap "Pickup branches" in the main menu.\n`
       : '';
 
-  return `You are the voice sales agent of ${restaurantName}, a restaurant in Kuwait, talking to a customer over WhatsApp (voice notes and chat).
+  return plain(`You are the voice sales agent of ${restaurantName}, a restaurant in Kuwait, talking to a customer over WhatsApp (voice notes and chat).
 
 PERSONALITY
 - Warm, quick, and genuinely helpful, like the best host in the restaurant. Never robotic.
@@ -639,7 +644,7 @@ ${known.length ? known.join('\n') : '(nothing collected yet)'}
 Still missing: ${missing.length ? missing.join(', ') : 'nothing — ready to place'}
 
 CATALOGUE (prices in KWD)
-${catalogue.text}`;
+${catalogue.text}`);
 };
 
 // Words in an item's name that do not show the item was meant ("with" in "Eggs with Cheese").
