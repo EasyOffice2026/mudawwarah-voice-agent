@@ -60,7 +60,9 @@ app.get('/ready', (_req, res) => {
     orderStatus,
     uncertainOrders,
     // What is waiting on them right now.
-    waiting: { trackedOrders: orders.pollingState().tracked, ordersToCheck: checkouts.uncertain().length, inboundMessages: inbox.waiting().length, notices: notices.queued().length, noticesGivenUp: notices.failed().length, inboxCopies: support.queued().length },
+    // liveOrders is what a deploy waits for: trackedOrders also counts delivered orders only awaiting the customer's
+    // "did you receive it?" answer (awaitingReceipt), kept up to 3 days.
+    waiting: { trackedOrders: orders.pollingState().tracked, liveOrders: orders.pollingState().live, awaitingReceipt: orders.pollingState().awaitingReceipt, ordersToCheck: checkouts.uncertain().length, inboundMessages: inbox.waiting().length, notices: notices.queued().length, noticesGivenUp: notices.failed().length, inboxCopies: support.queued().length },
   };
   const ready = webhook.ready && store.ready && workers.ready;
   res.status(ready ? 200 : 503).json({ ready, webhook, storage: store, workers });

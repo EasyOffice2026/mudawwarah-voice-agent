@@ -316,7 +316,7 @@ test('/ready reports the webhook, storage and the workers each on their own; /pi
   assert.match(state.storage.error, /^DATA_DIR is not set: conversations, checkouts, payments being waited on and queued messages are lost/);
   assert.equal(state.workers.ready, false);
   assert.equal(state.workers.orderStatus.reason, 'switched off (ORDER_POLL_SECONDS is 0)');
-  assert.deepEqual(state.workers.waiting, { trackedOrders: 0, ordersToCheck: 0, inboundMessages: 0, notices: 0, noticesGivenUp: 0, inboxCopies: 0 });
+  assert.deepEqual(state.workers.waiting, { trackedOrders: 0, liveOrders: 0, awaitingReceipt: 0, ordersToCheck: 0, inboundMessages: 0, notices: 0, noticesGivenUp: 0, inboxCopies: 0 });
   assert.equal((await fetch(`${base}/ping`)).status, 200, 'not ready is not "down": the host must not restart it for this');
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mudawwarah-ready-'));
@@ -352,7 +352,11 @@ test('/ready reports the webhook, storage and the workers each on their own; /pi
     // Something waiting shows up, without making the service "not ready".
     orders.track({ order: { id: 'order-r', orderNumber: 'MD-R', status: 'PENDING', total: '1', orderType: 'PICKUP' }, phone: '96555', lang: 'en', paymentMethod: 'CASH' });
     state = await ready();
-    assert.deepEqual([state.status, state.workers.waiting.trackedOrders], [200, 1]);
+    assert.deepEqual([state.status, state.workers.waiting.trackedOrders, state.workers.waiting.liveOrders, state.workers.waiting.awaitingReceipt], [200, 1, 1, 0]);
+    // Delivered and asked "did you receive it?": still kept, but no longer live, so it does not hold up a deploy.
+    orders.update({ ...orders.get('order-r'), status: 'DELIVERED', receiptAsked: true });
+    state = await ready();
+    assert.deepEqual([state.workers.waiting.trackedOrders, state.workers.waiting.liveOrders, state.workers.waiting.awaitingReceipt], [1, 0, 1]);
   } finally {
     orders.stopPolling();
     flow.stopReconciling();

@@ -279,7 +279,12 @@ export const stopPolling = () => {
   timer = null;
 };
 /** For the readiness check: whether the status worker runs, and when it last finished a pass. */
-export const pollingState = () => ({ running: Boolean(timer), busy: Boolean(pass), tracked: tracked.size, ...worker });
+// `awaitingReceipt`: delivered (or ready for pickup), only the customer's "did you receive it?" answer is awaited;
+// nothing is checked for it any more, so a restart cannot lose anything about it. `live`: every other order.
+export const pollingState = () => {
+  const awaitingReceipt = [...tracked.values()].filter((entry) => entry.receiptAsked).length;
+  return { running: Boolean(timer), busy: Boolean(pass), tracked: tracked.size, live: tracked.size - awaitingReceipt, awaitingReceipt, ...worker };
+};
 
 export const recordFeedback = ({ entry, rating, comment }) => {
   const record = { orderId: entry.id, orderNumber: entry.orderNumber, phone: entry.phone, rating, comment: comment || null, createdAt: new Date().toISOString() };
