@@ -164,6 +164,18 @@ test('an item whose price was not shown yet is quoted first; once shown (or on t
   assert.ok(sessions.get(PHONE).cart.some((l) => l.menuItemId === 'item-falafel'));
 });
 
+test('PRICE_BEFORE_ADD: off unless set to "true", so the client\'s choice needs no setting on Render', async () => {
+  const { execFileSync } = await import('child_process');
+  for (const [value, expected] of [[undefined, false], ['', false], ['false', false], ['true', true]]) {
+    const env = { ...process.env };
+    if (value === undefined) delete env.PRICE_BEFORE_ADD;
+    else env.PRICE_BEFORE_ADD = value;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', "const { config } = await import('./src/config.js'); console.log(JSON.stringify(config.priceBeforeAdd))"], { env, encoding: 'utf8' });
+    // dotenv may print a line of its own first.
+    assert.equal(JSON.parse(out.trim().split(/\r?\n/).pop()), expected, JSON.stringify(value));
+  }
+});
+
 // The client's choice for launch (PRICE_BEFORE_ADD=false): "add X" goes into the cart at once, and the reply still
 // says what the new item costs, so the customer never adds something without seeing its price.
 test('PRICE_BEFORE_ADD=false: "add 2 falafel" goes into the cart at once, and the reply shows its price (English)', async () => {

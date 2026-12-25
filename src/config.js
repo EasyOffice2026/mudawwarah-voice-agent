@@ -32,7 +32,8 @@ export const config = {
   pinReplacesAddress: process.env.PIN_REPLACES_ADDRESS !== 'false',
   // A new item goes into the cart only after its price was shown to the customer (flow.js, priceGate). "false" adds
   // at once, as before.
-  priceBeforeAdd: process.env.PRICE_BEFORE_ADD !== 'false',
+  // The client's choice (2026-12-24): a new item goes into the cart at once, its price said above the cart.
+  priceBeforeAdd: process.env.PRICE_BEFORE_ADD === 'true',
   // Opening hours for a branch the website gives no weekly hours for, in Kuwait time, written like TEAM_HOURS
   // ("Sat-Thu 11:00-23:00, Fri 14:00-23:00"). Empty: such a branch counts as open.
   storeHours: process.env.STORE_HOURS || '',
