@@ -120,11 +120,13 @@ export const config = {
     // After a staff answer from the inbox, the bot stays quiet for that customer this long (or until handed back).
     holdMinutes: Number(process.env.SUPPORT_HOLD_MINUTES || 30),
     // When the team answers chats, in Kuwait time, e.g. "Sat-Thu 10:00-23:00, Fri 14:00-23:00" (teamHours.js).
-    // Outside them, "talk to our team" says when someone will reply. Empty: the team is taken to be always there.
+    // Outside them, "talk to our team" says when someone will reply. Empty: the website's (Admin -> Settings ->
+    // WhatsApp team alerts, teamSettings.js); without those either, the team is taken to be always there.
     teamHours: process.env.TEAM_HOURS || '',
   },
   kitchen: {
-    // WhatsApp number (digits only, with country code) that receives a copy of every new order.
+    // WhatsApp number (digits only, with country code) that receives a copy of every new order and the team's alerts.
+    // Empty: the number the owner saved on the website (teamSettings.js, teamNumber), if any.
     whatsappNumber: process.env.KITCHEN_WHATSAPP_NUMBER || '',
     pollSeconds: Number(process.env.ORDER_POLL_SECONDS || 30),
     // After this long an unpaid online order is treated as abandoned and stops being tracked.

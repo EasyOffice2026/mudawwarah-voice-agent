@@ -13,6 +13,7 @@ import * as notices from './notices.js';
 import * as storage from './storage.js';
 import * as mdawra from './mdawra.js';
 import * as sessions from './sessions.js';
+import * as teamSettings from './teamSettings.js';
 import { catalogFeedCsv } from './catalog.js';
 import { isMenuPageEnabled, readMenuToken, submissionId, renderMenuPage, cartFromPage } from './menuPage.js';
 
@@ -79,6 +80,9 @@ app.get('/health', async (_req, res) => {
     payment: payment.viaWebsite() || payment.isOnlinePaymentEnabled() ? config.payment.provider : 'none',
     // false: no team number is set, so complaints and "talk to our team" requests alert nobody on WhatsApp.
     team: orders.teamIsAlerted(),
+    // Where the team number and hours come from: 'render' (KITCHEN_WHATSAPP_NUMBER, TEAM_HOURS), 'website' (Admin ->
+    // Settings -> WhatsApp team alerts) or null (not set). Never the values themselves.
+    teamSettings: teamSettings.sources(),
     tenant: config.mdawra.tenant,
   });
 });

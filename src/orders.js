@@ -3,6 +3,7 @@ import * as mdawra from './mdawra.js';
 import * as notices from './notices.js';
 import { readJson, writeJson } from './storage.js';
 import { t } from './copy.js';
+import { teamNumber } from './teamSettings.js';
 
 /**
  * Everything that happens after an order is placed: waiting for the payment,
@@ -95,7 +96,7 @@ export const update = (entry) => {
  * Whether anyone on the restaurant's side hears about a complaint, a "talk to the team" request or a missing order
  * here. Without a team number the customer is given the restaurant's phone instead of "someone will get back to you".
  */
-export const teamIsAlerted = () => Boolean(config.kitchen.whatsappNumber);
+export const teamIsAlerted = () => Boolean(teamNumber());
 
 /**
  * Sends the team number a notice. It is recorded first and tried again later when WhatsApp refuses it, so it never
@@ -105,8 +106,9 @@ export const teamIsAlerted = () => Boolean(config.kitchen.whatsappNumber);
  * passed this to our team" is corrected when it turns out not to be true.
  */
 export const notifyKitchen = async (text, { id, kind = 'team', subject = null, fallback = null } = {}) => {
-  if (!config.kitchen.whatsappNumber) return { outcome: 'none', notice: null };
-  const notice = await notices.send({ id, to: config.kitchen.whatsappNumber, audience: 'team', kind, subject, message: { type: 'text', text }, fallback });
+  const to = teamNumber();
+  if (!to) return { outcome: 'none', notice: null };
+  const notice = await notices.send({ id, to, audience: 'team', kind, subject, message: { type: 'text', text }, fallback });
   const outcome = ['QUEUED', 'FAILED'].includes(notice.state) ? 'failed' : 'sent';
   if (outcome === 'failed') {
     if (notice.error) console.error('[orders] kitchen notification failed', notice.error);
@@ -140,7 +142,7 @@ export const markPaid = async (entry) => {
   // An order paid on the website's page was held back from the kitchen until now: this is its first notice.
   const team = entry.kitchenText ? `${entry.kitchenText}\nPAID online — start preparing.` : `Order ${entry.orderNumber} PAID online — start preparing.`;
   notices.queue(customer);
-  if (config.kitchen.whatsappNumber) notices.queue({ id: `team-paid:${entry.id}`, to: config.kitchen.whatsappNumber, audience: 'team', kind: 'order-paid', subject: entry.id, message: { type: 'text', text: team } });
+  if (teamNumber()) notices.queue({ id: `team-paid:${entry.id}`, to: teamNumber(), audience: 'team', kind: 'order-paid', subject: entry.id, message: { type: 'text', text: team } });
   entry.paid = true;
   entry.paidAt = Date.now();
   persist();

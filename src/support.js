@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import * as storage from './storage.js';
+import { teamNumber } from './teamSettings.js';
 
 /**
  * The support inbox in the restaurant's dashboard (on its website). Every message of a chat, each complaint and
@@ -150,7 +151,7 @@ export const describeOutbound = (payload) => {
 /** Called by whatsapp.js after every message that went out. Messages to the team's own number are not copied. */
 export const noteSent = (payload, waMessageId, { author = null } = {}) => {
   if (!isEnabled() || !payload?.to) return;
-  if (config.kitchen.whatsappNumber && digits(payload.to) === digits(config.kitchen.whatsappNumber)) return;
+  if (teamNumber() && digits(payload.to) === teamNumber()) return;
   record({ id: waMessageId ? `wa:${waMessageId}` : undefined, phone: payload.to, direction: 'OUTBOUND', kind: 'MESSAGE', body: describeOutbound(payload), waMessageId, author });
 };
 

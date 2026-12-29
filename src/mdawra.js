@@ -60,8 +60,8 @@ const list = async (path) => {
 };
 
 /** The settings are one object of named values; a list or a bare value in their place is an outage. */
-const object = async (path) => {
-  const body = await request(path);
+const object = async (path, init) => {
+  const body = await request(path, init);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     const error = new Error(`Mdawra API ${path} did not answer with settings`);
     error.status = 502;
@@ -202,3 +202,11 @@ export const dailyReportText = async (date, lang = 'en') => {
   }
   return body;
 };
+
+/**
+ * The team's WhatsApp number and hours as the owner saved them (GET /settings/team, website Admin -> Settings ->
+ * WhatsApp team alerts), by the key the bot shares with the support inbox: { teamWhatsappNumber, teamHours }, either
+ * may be empty. Never cached here: teamSettings.js keeps the last answer. 401 without the right key, 404 on a website
+ * that has no team settings yet. Not part of GET /settings, which answers anyone.
+ */
+export const getTeamSettings = () => object('/settings/team', { headers: { 'X-Support-Key': config.support.key } });

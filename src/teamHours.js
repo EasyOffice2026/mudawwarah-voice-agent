@@ -1,8 +1,9 @@
-import { config } from './config.js';
 import { isBranchOpen, nextOpeningAt, kuwaitTime } from './branches.js';
+import { teamHoursText } from './teamSettings.js';
 
 /**
- * When the restaurant's team answers chats (TEAM_HOURS), in Kuwait time. It is the team's own hours, not the
+ * When the restaurant's team answers chats, in Kuwait time: TEAM_HOURS, or else what the owner saved on the website
+ * (Admin -> Settings -> WhatsApp team alerts, read by teamSettings.js). It is the team's own hours, not the
  * branches': the website says every branch is open 24 hours, which is the kitchen, not the people who answer.
  *
  * Written as day ranges with one window each, separated by "," ";" "|" or a new line:
@@ -67,12 +68,12 @@ export const parseTeamHours = (text) => {
 };
 
 let read = { text: null, hours: null };
-/** TEAM_HOURS, read once per value: a text that cannot be read is logged and treated as no hours known. */
+/** The team's hours, read once per value: a text that cannot be read is logged and treated as no hours known. */
 const teamHours = () => {
-  const text = config.support.teamHours;
+  const text = teamHoursText();
   if (read.text !== text) {
     const parsed = parseTeamHours(text);
-    if (parsed?.error) console.error(`[team-hours] TEAM_HOURS is ignored: ${parsed.error}`);
+    if (parsed?.error) console.error(`[team-hours] the team hours are ignored: ${parsed.error}`);
     read = { text, hours: parsed?.error ? null : parsed };
   }
   return read.hours;
