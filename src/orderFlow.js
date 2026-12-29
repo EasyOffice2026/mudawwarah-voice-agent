@@ -20,7 +20,8 @@ const QUANTITIES = Array.from({ length: 10 }, (_, i) => ({ id: String(i + 1), ti
 // Screen IDs may only contain letters and underscores: MENU_A, MENU_B…
 export const screenId = (index) => `MENU_${String.fromCharCode(65 + index)}`;
 const fieldFor = (itemId) => `q_${String(itemId).replace(/[^A-Za-z0-9]/g, '_')}`;
-const money = (value) => `${Number(value).toFixed(3)} KWD`;
+// A no-break space: the amount and KWD stay on one line.
+const money = (value) => `${Number(value).toFixed(3)}\u00A0KWD`;
 const label = (o) => (o.nameAr && o.nameAr !== o.nameEn ? `${o.nameAr} · ${o.nameEn}` : o.nameEn);
 
 const orderable = (categories) =>

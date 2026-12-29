@@ -279,10 +279,10 @@ test('changing the order after the review asks for confirmation again', async ()
     turn('ar', 'يالله نأكد.', { action: 'place_order' }),
   );
   await handleInbound({ phone: PHONE, text: 'خلاص بس' });
-  assert.match(sentMessages(calls).at(-1).text, /راجع طلبك لو سمحت:\n1\. 2 × شاورما دجاج \(ثوم\)/);
+  assert.match(sentMessages(calls).at(-1).text, /راجع طلبك لو سمحت:\n1\. شاورما دجاج \(ثوم\) × 2/);
   await handleInbound({ phone: PHONE, text: 'لا خلها ثلاث وأكد' });
   assert.equal(createdOrders.length, 0);
-  assert.match(sentMessages(calls).at(-1).text, /1\. 3 × شاورما دجاج \(ثوم\)[\s\S]*الدفع: كاش عند الاستلام[\s\S]*اضغط "تأكيد الطلب" أو رد "إي"/);
+  assert.match(sentMessages(calls).at(-1).text, /1\. شاورما دجاج \(ثوم\) × 3 — 4\.500 د\.ك[\s\S]*الدفع: كاش عند الاستلام[\s\S]*اضغط "تأكيد الطلب" أو رد "إي"/);
   assert.equal(sentMessages(calls).at(-1).body.interactive.action.buttons[0].reply.title, 'تأكيد الطلب');
   await handleInbound({ phone: PHONE, text: 'إي' });
   assert.equal(createdOrders.length, 1);
@@ -295,7 +295,7 @@ test('asked for pictures, the agent sends item photos with name and price before
   const out = sentMessages(calls).filter((m) => m.to === PHONE);
   assert.deepEqual(out.map((m) => m.type), ['image', 'text']);
   assert.equal(out[0].body.image.link, 'https://cdn.test/shawarma.png');
-  assert.equal(out[0].body.image.caption, 'شاورما دجاج — 1.500 KWD');
+  assert.equal(out[0].body.image.caption, '\u200Fشاورما دجاج — 1.500\u00A0د.ك');
   assert.equal(out[1].text, 'هذي الصور، شرايك؟');
   assert.match(prompts[0].messages[0].content, /You CAN show photos/);
 });
@@ -393,21 +393,21 @@ test('the catalogue: the whole menu as text, then categories list → items with
   await handleInbound({ phone: PHONE, replyId: 'cat:cat-1:0', text: 'Mains' });
   const items = sentMessages(calls).at(-1);
   assert.match(items.text, /Mains — tap an item/);
-  assert.deepEqual(listOf(items).map((r) => [r.id, r.title, r.description]), [['item:item-shawarma', 'Chicken Shawarma', '1.500 KWD']]);
+  assert.deepEqual(listOf(items).map((r) => [r.id, r.title, r.description]), [['item:item-shawarma', 'Chicken Shawarma', '1.500\u00A0KWD']]);
 
   modelTurns.push(turn('en', 'Great choice! Garlic or tahini?'));
   await handleInbound({ phone: PHONE, replyId: 'item:item-shawarma', text: 'Chicken Shawarma' });
   assert.equal(prompts[0].messages.at(-1).content, "I'd like Chicken Shawarma");
   const out = sentMessages(calls).slice(-2);
   assert.deepEqual(out.map((m) => m.type), ['image', 'text']);
-  assert.equal(out[0].body.image.caption, 'Chicken Shawarma — 1.500 KWD');
+  assert.equal(out[0].body.image.caption, 'Chicken Shawarma — 1.500\u00A0KWD');
 });
 
 test('the menu in the chat is in the customer\'s language', async () => {
   Object.assign(sessions.get(PHONE), { greeted: true, lang: 'ar' });
   await handleInbound({ phone: PHONE, text: 'منيو' });
   const [whole, categories] = sentMessages(calls).slice(-2);
-  assert.equal(whole.text, '📋 *المنيو*\n\n*الأطباق الرئيسية*\n• شاورما دجاج — 1.500 KWD\n\n*Drinks*\n• كولا — 0.500 KWD');
+  assert.equal(whole.text, '📋 *المنيو*\n\n*الأطباق الرئيسية*\n• شاورما دجاج — 1.500 د.ك\n\n*Drinks*\n• كولا — 0.500 د.ك');
   assert.match(categories.text, /«2 شاورما دجاج و1 كولا»/);
   assert.equal(categories.body.interactive.action.button, 'الأقسام');
 });
@@ -625,8 +625,9 @@ test('"Pickup branches" lists every branch with open/closed, hours and prep time
   const list = sentMessages(calls).at(-1);
   assert.match(list.text, /اختر الفرع اللي تبي تستلم منه/);
   assert.deepEqual(listOf(list).map((r) => [r.id, r.title, r.description]), [
-    ['branch:b-jahra', 'Al Jahra', 'مفتوح الحين · 24 ساعة · جاهز خلال ~25 دقيقة'],
-    ['branch:b-ardiya', 'العارضية', 'مسكّر الحين · جاهز خلال ~30 دقيقة'],
+    // Each row's description is a line of its own: one with a number starts with a right-to-left mark.
+    ['branch:b-jahra', 'Al Jahra', '\u200Fمفتوح الحين · 24 ساعة · جاهز خلال ~25 دقيقة'],
+    ['branch:b-ardiya', 'العارضية', '\u200Fمسكّر الحين · جاهز خلال ~30 دقيقة'],
   ]);
 });
 
@@ -783,7 +784,7 @@ test('place_order with missing details asks for them instead of calling the API'
   assert.equal(createdOrders.length, 0);
   // Only the system speaks: the model's "Placing it." must not appear next to "I still need…". The cart changed in
   // this message, so it is shown above what is missing.
-  assert.equal(sentTexts(calls)[0].text, 'In your cart now: 4 × Cola\nSubtotal: 2.000 KWD\n\nBefore I place the order I still need: your name, delivery or pickup, how you want to pay.');
+  assert.equal(sentTexts(calls)[0].text, '4 × Cola: 4 × 0.500 KWD = 2.000 KWD\n\nIn your cart now: 4 × Cola\nSubtotal: 2.000 KWD\n\nBefore I place the order I still need: your name, delivery or pickup, how you want to pay.');
 });
 
 test('the message that completes the order details brings the summary, not another question', async () => {
@@ -807,7 +808,7 @@ test('the message that completes the order details brings the summary, not anoth
   modelTurns.push(turn('ar', 'ضفت لك كولا.', { add: [{ item: 2, quantity: 1, options: [] }] }));
   await handleInbound({ phone: PHONE, text: 'وكولا' });
   const again = sentMessages(calls).at(-1);
-  assert.match(again.text, /^راجع طلبك لو سمحت:\n1\. 2 × شاورما دجاج \(ثوم\) — 3\.000 KWD\n2\. 1 × كولا — 0\.500 KWD/);
+  assert.match(again.text, /^راجع طلبك لو سمحت:\n1\. شاورما دجاج \(ثوم\) × 2 — 3\.000 د\.ك\n2\. كولا × 1 — 0\.500 د\.ك/);
   assert.equal(again.body.interactive.type, 'button');
   assert.notEqual(confirmId(), first);
 });
@@ -879,7 +880,10 @@ test('a closed zone branch and the zone minimum are enforced before anything is 
   Object.assign(sessions.get(PHONE), deliverySession('Jahra'));
   modelTurns.push(turn('en', 'ok', { action: 'place_order' }));
   await handleInbound({ phone: PHONE, text: 'place it' });
-  assert.equal(sentTexts(calls).at(-1).text, 'The branch that delivers to Jahra is closed right now and opens at 13:00. You can order for later once it opens.');
+  // With the offer to keep the order and send it to the customer to confirm at opening (its buttons).
+  const closedReply = sentMessages(calls).at(-1);
+  assert.match(closedReply.text, /^The branch that delivers to Jahra is closed right now and opens at 13:00\. You can order for later once it opens\.\n\nI can keep your order and send it to you to confirm as soon as we open \((today|tomorrow) at 13:00\)\./);
+  assert.deepEqual(closedReply.body.interactive.action.buttons.map((b) => b.reply.id), ['schedule:open', 'schedule:no']);
 
   zones = [ZONE('Jahra', 'الجهراء', { minimumOrder: 5 })];
   mdawra.clearCache();
@@ -1231,7 +1235,7 @@ test('a customer who orders again instead of rating is served: the message is ne
   Object.assign(sessions.get(PHONE), { greeted: true, lang: 'en', feedback: { orderId: 'order-9', stage: 'RATING' } });
   modelTurns.push(turn('en', 'Two shawarma with garlic, added.', { add: [{ item: 1, quantity: 2, options: ['1a'] }] }));
   await handleInbound({ phone: PHONE, text: 'I want 2 shawarma with garlic please' });
-  assert.equal(sentTexts(calls).at(-1).text, 'Two shawarma with garlic, added.\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
+  assert.equal(sentTexts(calls).at(-1).text, 'Two shawarma with garlic, added.\n\n2 × Chicken Shawarma (Garlic): 2 × 1.500 KWD = 3.000 KWD\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
   assert.equal(sessions.get(PHONE).feedback, null);
   assert.deepEqual(orders.listFeedback(), []);
 
@@ -1460,7 +1464,7 @@ test('an item the customer did not ask for is not added: the model is asked agai
     assert.equal(prompts.length, 4, 'the model was asked a second time for that message');
     assert.equal(prompts[3].messages.at(-1).role, 'system');
     assert.match(prompts[3].messages.at(-1).content, /did not ask for "Cola"/);
-    assert.equal(sentTexts(calls).at(-1).text, 'I added 2 Chicken Shawarma with garlic. Anything else?\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
+    assert.equal(sentTexts(calls).at(-1).text, 'I added 2 Chicken Shawarma with garlic. Anything else?\n\n2 × Chicken Shawarma (Garlic): 2 × 1.500 KWD = 3.000 KWD\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
   } finally {
     console.warn = realWarn;
   }
@@ -1475,7 +1479,7 @@ test('when the model insists, the unasked item stays out, the customer is told, 
     modelTurns.push(turn('en', 'Added 2 shawarma and a drink.', both), turn('en', 'Added 2 shawarma and a drink.', both), turn('en', 'Added a Cola.', { add: [{ item: 2, quantity: 1, options: [] }] }));
     await handleInbound({ phone: PHONE, text: '2 chicken shawarma with garlic' });
     assert.deepEqual(sessions.get(PHONE).cart, [{ menuItemId: 'item-shawarma', quantity: 2, optionIds: ['opt-garlic'] }]);
-    assert.equal(sentTexts(calls).at(-1).text, 'Added 2 shawarma and a drink.\n\nI did not add Cola to your cart, because I am not sure you asked for it. Reply "yes" if you want it.\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
+    assert.equal(sentTexts(calls).at(-1).text, 'Added 2 shawarma and a drink.\n\nI did not add Cola to your cart, because I am not sure you asked for it. Reply "yes" if you want it.\n\n2 × Chicken Shawarma (Garlic): 2 × 1.500 KWD = 3.000 KWD\n\nIn your cart now: 2 × Chicken Shawarma (Garlic)\nSubtotal: 3.000 KWD');
 
     // "yes" answers what was just said, so the cola goes in without a second question to the model.
     await handleInbound({ phone: PHONE, text: 'yes' });
@@ -2137,30 +2141,35 @@ test('the subtotal the customer reads is worked out from the cart, whatever sum 
     // The live run: 1.300 was quoted for a cart of 1.100, then 2.250 for a cart of 2.050.
     modelTurns.push(turn('en', 'I added 2 Super MIX and 1 Pepsi. Your subtotal is 1.300 KWD. Would you like anything else?', { add: [{ item: 3, quantity: 2, options: [] }, { item: 4, quantity: 1, options: [] }] }));
     await handleInbound({ phone: PHONE, text: '2 Super MIX and 1 Pepsi' });
-    assert.equal(lastTo().text, 'I added 2 Super MIX and 1 Pepsi. Would you like anything else?\n\nIn your cart now: 2 × Super MIX, 1 × Pepsi\nSubtotal: 1.100 KWD');
+    assert.equal(lastTo().text, 'I added 2 Super MIX and 1 Pepsi. Would you like anything else?\n\n2 × Super MIX: 2 × 0.450 KWD = 0.900 KWD\nPepsi: 0.200 KWD\n\nIn your cart now: 2 × Super MIX, 1 × Pepsi\nSubtotal: 1.100 KWD');
     assert.match(prompts[0].messages[0].content, /Never work out or state a subtotal, a total or any sum of prices yourself/);
     assert.doesNotMatch(prompts[0].messages[0].content, /confirm what was added and the cart subtotal/);
 
     modelTurns.push(turn('en', 'I added 1 Chicken fillet, so your subtotal is now 2.250 KWD.', { add: [{ item: 5, quantity: 1, options: [] }] }));
     await handleInbound({ phone: PHONE, text: 'add 1 chicken fillet' });
-    assert.equal(lastTo().text, 'In your cart now: 2 × Super MIX, 1 × Pepsi, 1 × Chicken fillet\nSubtotal: 2.050 KWD');
+    assert.equal(lastTo().text, 'Chicken fillet: 0.950 KWD\n\nIn your cart now: 2 × Super MIX, 1 × Pepsi, 1 × Chicken fillet\nSubtotal: 2.050 KWD');
 
     // The second Pepsi makes it 2.250, and this time that is the real amount.
     modelTurns.push(turn('en', 'Added one more Pepsi. Anything else?', { add: [{ item: 4, quantity: 2, options: [] }] }));
     await handleInbound({ phone: PHONE, text: 'add 1 more Pepsi' });
     assert.equal(lastTo().text, 'Added one more Pepsi. Anything else?\n\nIn your cart now: 2 × Super MIX, 2 × Pepsi, 1 × Chicken fillet\nSubtotal: 2.250 KWD');
     // The model reads next time what the customer was really told.
-    assert.match(sessions.get(PHONE).history.at(-1).content, /Subtotal: 2\.250 KWD$/);
+    assert.match(sessions.get(PHONE).history.at(-1).content, /Subtotal: 2\.250\u00A0KWD$/);
 
     // A sum the model offers without a change to the cart is replaced by the real one too.
     modelTurns.push(turn('en', 'Your total is 9.999 KWD so far. Shall I complete the order?'));
-    await handleInbound({ phone: PHONE, text: 'how much is that' });
+    await handleInbound({ phone: PHONE, text: 'is that all fine' });
     assert.equal(lastTo().text, 'Shall I complete the order?\n\nIn your cart now: 2 × Super MIX, 2 × Pepsi, 1 × Chicken fillet\nSubtotal: 2.250 KWD');
+    // Asked for the total, the system works it out itself (here it first needs delivery or pickup).
+    modelTurns.push(turn('en', 'Your total is 9.999 KWD so far.'));
+    await handleInbound({ phone: PHONE, text: 'how much is that' });
+    assert.match(lastTo().text, /Subtotal: 2\.250 KWD\n\nIs it for delivery or pickup\?/);
+    assert.doesNotMatch(lastTo().text, /9\.999/);
 
     // Arabic, with the amount in words.
     modelTurns.push(turn('ar', 'شلت البيبسي. المجموع صار دينارين وخمسين فلس. تبي شي ثاني؟', { remove: [2] }));
     await handleInbound({ phone: PHONE, text: 'شيل البيبسي' });
-    assert.equal(lastTo().text, 'شلت البيبسي. تبي شي ثاني؟\n\nبسلتك الحين: 2 × سوبر مكس، 1 × فيليه دجاج\nالمجموع: 1.850 KWD');
+    assert.equal(lastTo().text, 'شلت البيبسي. تبي شي ثاني؟\n\nبسلتك الحين: سوبر مكس × 2، فيليه دجاج × 1\nالمجموع: 1.850 د.ك');
 
     // A price is not a sum: the answer to "how much is a Pepsi" stays as the model wrote it.
     modelTurns.push(turn('en', 'A Pepsi is 0.200 KWD.'));
@@ -2226,7 +2235,7 @@ test('the delivery fee is said as soon as the area is known, from the area list'
   assert.equal(lastTo().text, 'Jahra, noted.\n\nDelivery to Jahra: the fee depends on your block, so I will show it once I have your block, minimum order 2.000 KWD.');
   modelTurns.push(turn('ar', 'تمام.', area('الجهراء', '2')));
   await handleInbound({ phone: PHONE, text: 'الجهراء قطعة ٢' });
-  assert.equal(lastTo().text, 'تمام.\n\nالتوصيل إلى الجهراء: رسوم التوصيل 0.750 KWD، والحد الأدنى للطلب 2.000 KWD.');
+  assert.equal(lastTo().text, 'تمام.\n\nالتوصيل إلى الجهراء: رسوم التوصيل 0.750 د.ك، والحد الأدنى للطلب 2.000 د.ك.');
 });
 
 test('a delivery pin still needs a pricing block in a zone with block fees', async () => {
@@ -2640,7 +2649,7 @@ test('Salmiya / السالمية, named exactly, needs no question: the fee foll
   for (const [lang, said, expected] of [
     ['en', 'I am in Salmiya block 1', 'Got it.\n\nDelivery to Salmiya: fee 1.000 KWD, minimum order 2.000 KWD.'],
     ['en', 'salmiyah', 'Got it.\n\nDelivery to Salmiya: fee 1.000 KWD, minimum order 2.000 KWD.'],
-    ['ar', 'السالمية قطعة 1', 'تمام.\n\nالتوصيل إلى السالمية: رسوم التوصيل 1.000 KWD، والحد الأدنى للطلب 2.000 KWD.'],
+    ['ar', 'السالمية قطعة 1', 'تمام.\n\nالتوصيل إلى السالمية: رسوم التوصيل 1.000 د.ك، والحد الأدنى للطلب 2.000 د.ك.'],
   ]) {
     sessions.clearAll();
     // Nothing in the cart yet, so the reply is the model's line and the area's terms, not a summary.

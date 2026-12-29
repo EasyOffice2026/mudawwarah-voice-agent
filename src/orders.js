@@ -3,6 +3,7 @@ import * as mdawra from './mdawra.js';
 import * as notices from './notices.js';
 import { readJson, writeJson } from './storage.js';
 import { t } from './copy.js';
+import { teamNumber } from './teamSettings.js';
 
 /**
  * Everything that happens after an order is placed: waiting for the payment,
@@ -42,7 +43,7 @@ const persist = () => writeJson(FILE, Object.fromEntries(tracked));
  * `paidThroughWebsite`: the order waits on the website's own payment page. The website keeps it from the kitchen
  * until it is paid, so the kitchen's copy (`kitchenText`) is held back here too and sent when the payment shows.
  */
-export const track = ({ order, phone, lang, paymentMethod, paymentReference = null, paymentUrl = null, pickupBranch = null, paidThroughWebsite = false, kitchenText = null, paid = paymentMethod !== 'ONLINE' }) => {
+export const track = ({ order, phone, lang, paymentMethod, paymentReference = null, paymentUrl = null, pickupBranch = null, paidThroughWebsite = false, kitchenText = null, paid = paymentMethod !== 'ONLINE', requestedTime = null }) => {
   const entry = {
     id: order.id,
     orderNumber: order.orderNumber,
@@ -57,6 +58,8 @@ export const track = ({ order, phone, lang, paymentMethod, paymentReference = nu
     paidThroughWebsite,
     kitchenText,
     paid,
+    // The time the customer asked for ("17:00 on 2026-12-23"), or null for as soon as possible.
+    requestedTime,
     status: order.status || 'PENDING',
     // When that status was last seen to change on the website.
     statusAt: Date.now(),
@@ -93,7 +96,7 @@ export const update = (entry) => {
  * Whether anyone on the restaurant's side hears about a complaint, a "talk to the team" request or a missing order
  * here. Without a team number the customer is given the restaurant's phone instead of "someone will get back to you".
  */
-export const teamIsAlerted = () => Boolean(config.kitchen.whatsappNumber);
+export const teamIsAlerted = () => Boolean(teamNumber());
 
 /**
  * Sends the team number a notice. It is recorded first and tried again later when WhatsApp refuses it, so it never
@@ -103,8 +106,9 @@ export const teamIsAlerted = () => Boolean(config.kitchen.whatsappNumber);
  * passed this to our team" is corrected when it turns out not to be true.
  */
 export const notifyKitchen = async (text, { id, kind = 'team', subject = null, fallback = null } = {}) => {
-  if (!config.kitchen.whatsappNumber) return { outcome: 'none', notice: null };
-  const notice = await notices.send({ id, to: config.kitchen.whatsappNumber, audience: 'team', kind, subject, message: { type: 'text', text }, fallback });
+  const to = teamNumber();
+  if (!to) return { outcome: 'none', notice: null };
+  const notice = await notices.send({ id, to, audience: 'team', kind, subject, message: { type: 'text', text }, fallback });
   const outcome = ['QUEUED', 'FAILED'].includes(notice.state) ? 'failed' : 'sent';
   if (outcome === 'failed') {
     if (notice.error) console.error('[orders] kitchen notification failed', notice.error);
@@ -138,7 +142,7 @@ export const markPaid = async (entry) => {
   // An order paid on the website's page was held back from the kitchen until now: this is its first notice.
   const team = entry.kitchenText ? `${entry.kitchenText}\nPAID online — start preparing.` : `Order ${entry.orderNumber} PAID online — start preparing.`;
   notices.queue(customer);
-  if (config.kitchen.whatsappNumber) notices.queue({ id: `team-paid:${entry.id}`, to: config.kitchen.whatsappNumber, audience: 'team', kind: 'order-paid', subject: entry.id, message: { type: 'text', text: team } });
+  if (teamNumber()) notices.queue({ id: `team-paid:${entry.id}`, to: teamNumber(), audience: 'team', kind: 'order-paid', subject: entry.id, message: { type: 'text', text: team } });
   entry.paid = true;
   entry.paidAt = Date.now();
   persist();
@@ -318,5 +322,20 @@ export const recordComplaint = ({ phone, name, orderNumber, text, now = new Date
   writeJson(COMPLAINTS_FILE, complaints);
   return record;
 };
+
+/**
+ * More from the customer about a complaint already logged: kept on the same record (one ticket per problem).
+ * Returns the record, or null when there is no complaint with that reference.
+ */
+export const addToComplaint = (ref, text, now = new Date()) => {
+  const record = complaints.find((c) => c.ref === ref);
+  if (!record) return null;
+  record.followUps = [...(record.followUps || []), { text, at: now.toISOString() }];
+  writeJson(COMPLAINTS_FILE, complaints);
+  return record;
+};
+
+/** The customer's order that is still on its way: placed, not delivered and not cancelled. Newest first. */
+export const liveFor = (phone) => forPhone(phone).find((o) => !['DELIVERED', 'CANCELLED'].includes(o.status)) || null;
 
 export const listComplaints = () => [...complaints].reverse();

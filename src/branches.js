@@ -5,6 +5,8 @@
  */
 import * as mdawra from './mdawra.js';
 import { wordsOf, editDistance, sameWord } from './words.js';
+import { config } from './config.js';
+import { parseTeamHours } from './teamHours.js';
 
 const KUWAIT_OFFSET_MINUTES = 180;
 
@@ -38,8 +40,21 @@ const toMinutes = (hhmm) => {
   return Number.isFinite(h) ? h * 60 + (Number.isFinite(m) ? m : 0) : null;
 };
 
-const hasHours = (branch) => Array.isArray(branch.hours) && branch.hours.length > 0;
-const dayEntry = (branch, day) => (hasHours(branch) ? branch.hours.find((h) => Number(h.day) === day) : null);
+let storeRead = { text: null, hours: null };
+/** STORE_HOURS, read once per value: the hours of a branch the website gives none for. Unreadable: logged, unused. */
+const storeHours = () => {
+  const text = config.storeHours;
+  if (storeRead.text !== text) {
+    const parsed = parseTeamHours(text);
+    if (parsed?.error) console.error(`[branches] STORE_HOURS is ignored: ${parsed.error}`);
+    storeRead = { text, hours: parsed?.error ? null : parsed };
+  }
+  return storeRead.hours;
+};
+/** A branch's weekly hours from the website; without any, STORE_HOURS; without that, none (open at all times). */
+const hoursOf = (branch) => (Array.isArray(branch?.hours) && branch.hours.length ? branch.hours : storeHours() || []);
+const hasHours = (branch) => hoursOf(branch).length > 0;
+const dayEntry = (branch, day) => (hasHours(branch) ? hoursOf(branch).find((h) => Number(h.day) === day) : null);
 
 // Breaks close a branch for part of a day, e.g. Friday prayer { from: "11:30", to: "13:00" }.
 const inBreak = (entry, minutes) =>

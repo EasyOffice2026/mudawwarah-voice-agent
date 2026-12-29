@@ -235,7 +235,7 @@ test('an online order not paid yet reads "waiting for payment" with its link, ne
 
   sessions.get(PHONE).lang = 'ar';
   await handleInbound({ phone: PHONE, replyId: 'menu:track', text: 'تتبع طلبي' });
-  assert.equal(toCustomer().at(-1), `آخر طلب لك AB-7 حالته الآن: ينتظر الدفع. المطبخ يبدأ أول ما يتم الدفع.\nادفع 4.500 KWD بأمان عن طريق كي نت أو Apple Pay من هني:\n${PAY_PAGE}`);
+  assert.equal(toCustomer().at(-1), `آخر طلب لك AB-7 حالته الآن: ينتظر الدفع. المطبخ يبدأ أول ما يتم الدفع.\nادفع 4.500 د.ك بأمان عن طريق كي نت أو Apple Pay من هني:\n${PAY_PAGE}`);
 
   // Paid: the website confirms it, and that is what is said.
   trackAnswer = () => ({ json: { id: 'order-7', orderNumber: 'AB-7', status: 'CONFIRMED', orderType: 'DELIVERY', total: '4.500' } });

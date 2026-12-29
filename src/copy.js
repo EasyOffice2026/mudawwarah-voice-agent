@@ -42,14 +42,15 @@ const WORDS = {
     notes: (text) => `Notes: ${text}`,
   },
   ar: {
-    discount: (code, amount) => `الخصم (كود ${code}): −${money(amount)}`,
-    shortfall: (code, more) => `كود ${code} ما انحسب: أضف ${money(more)} عشان تستخدمه.`,
+    // No minus sign: in a right-to-left line it shows on the wrong side of the number. "الخصم" says it is taken off.
+    discount: (code, amount) => `الخصم (كود ${code}): ${money(amount, 'ar')}`,
+    shortfall: (code, more) => `كود ${code} ما انحسب: أضف ${money(more, 'ar')} عشان تستخدمه.`,
     deliveryOnly: (code) => `كود ${code} للتوصيل بس، فما انحسب.`,
-    fee: (amount) => `رسوم التوصيل: ${money(amount)}`,
+    fee: (amount) => `رسوم التوصيل: ${money(amount, 'ar')}`,
     freeFee: (code) => `رسوم التوصيل: مجاناً بكود ${code}`,
-    service: (amount) => `رسوم الخدمة: ${money(amount)}`,
-    tax: (amount) => `الضريبة: ${money(amount)}`,
-    total: (amount) => `الإجمالي: ${money(amount)}`,
+    service: (amount) => `رسوم الخدمة: ${money(amount, 'ar')}`,
+    tax: (amount) => `الضريبة: ${money(amount, 'ar')}`,
+    total: (amount) => `الإجمالي: ${money(amount, 'ar')}`,
     notes: (text) => `ملاحظات: ${text}`,
   },
 };
@@ -63,11 +64,23 @@ const promoLine = (lang, promo, pricing, orderType) => {
 const feeLine = (lang, promo, pricing) => (pricing.freeDelivery && promo ? WORDS[lang].freeFee(promo.code) : WORDS[lang].fee(pricing.deliveryFee));
 const chargeLines = (lang, pricing) => [pricing.serviceCharge > 0 ? WORDS[lang].service(pricing.serviceCharge) : null, pricing.tax > 0 ? WORDS[lang].tax(pricing.tax) : null];
 
+/** The cart, then what is added to it, then the total: the order summary's money lines, for "what is my total". */
+const totalLines = (lang, { cart, pricing, promo = null, orderType, area = null }) =>
+  [
+    cart,
+    promoLine(lang, promo, pricing, orderType),
+    orderType === 'PICKUP' ? null : `${feeLine(lang, promo, pricing)}${area ? ` (${area})` : ''}`,
+    ...chargeLines(lang, pricing),
+    WORDS[lang].total(pricing.total),
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+
 // "Call us" lines for when nobody on the team is alerted on WhatsApp (no team number is set): the customer must not
 // be told that someone will get back to them here. `contact` is the restaurant's phone from its website settings.
 const dictionary = {
   en: {
-    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, onlineWays, paymentRefused, hasPin, branch }) =>
+    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, onlineWays, paymentRefused, hasPin, branch, requested = null }) =>
       [
         'Please check your order:',
         cart,
@@ -78,6 +91,7 @@ const dictionary = {
             : 'Pickup from the restaurant'
           : `${feeLine('en', promo, pricing)}\nDeliver to: ${addressLine(c, 'en')}${hasPin ? (c.block && c.building ? ' (map pin received)' : ' (the driver follows your map pin)') : ''}`,
         ...chargeLines('en', pricing),
+        requested ? `Requested time: ${requested}` : null,
         c.notes ? WORDS.en.notes(c.notes) : null,
         paymentLine('en', paymentMethod, orderType, paymentRefused, onlineWays),
         WORDS.en.total(pricing.total),
@@ -188,7 +202,11 @@ const dictionary = {
       alerted
         ? `Your complaint is logged as ${ref}. Our team will review it and contact you shortly.`
         : `Your complaint is logged as ${ref}.${contact ? ` For a quick answer, please call us on ${contact}.` : ''}`,
-    kitchenComplaint: (ref, phone, order, text) => `Complaint ${ref} from ${phone}${order ? ` (order ${order})` : ''}: "${text}"`,
+    kitchenComplaint: (ref, phone, order, text, requested = null) => `Complaint ${ref} from ${phone}${order ? ` (order ${order}${requested ? `, requested for ${requested}` : ''})` : ''}: "${text}"`,
+    kitchenComplaintLive: (ref, phone, order, status, text, requested = null) =>
+      `URGENT complaint ${ref} from ${phone}: order ${order}${requested ? `, requested for ${requested},` : ''} is not delivered yet (${status}): "${text}"`,
+    kitchenComplaintMore: (ref, phone, order, text, live = false, requested = null) =>
+      `${live ? 'URGENT, ' : ''}more on complaint ${ref} from ${phone}${order ? ` (order ${order}${live ? ', not delivered yet' : ''}${requested ? `, requested for ${requested}` : ''})` : ''}: "${text}"`,
     paymentReceived: (number) => `Payment received for order ${number} — thank you! The kitchen is starting on it now.`,
     paymentFailed: (number) => `The payment for order ${number} did not go through and nothing was charged. You can try the link again, or send "link" for a new one.`,
     // An online order is never turned into cash or card on delivery when its link fails: it waits, unpaid.
@@ -262,6 +280,68 @@ const dictionary = {
     cartCleared: 'Your cart is empty now. What would you like?',
     cartIntro: 'Here is your cart:',
     cartEmpty: 'Your cart is empty. What would you like to order?',
+    // Prices first (flow.js, priceGate): what an item costs before it goes into the cart.
+    addAsk: (many) => (many ? 'Shall I add them to your cart?' : 'Shall I add it to your cart?'),
+    addYesButton: 'Yes, add it',
+    addNoButton: 'No, thanks',
+    notAddedOk: 'Okay, I have not added it. Anything else?',
+    anythingElse: 'Anything else, or shall I complete your order?',
+    // "What is my total": the system's own sum, with the delivery fee of the customer's area.
+    totalText: (parts) => `Your total:\n${totalLines('en', parts)}`,
+    totalNeedsArea: (cart) => `${cart}\n\nThe delivery fee depends on your area. Which area are you in? Then I will give you the full total with delivery.`,
+    totalNeedsBlock: (cart, area) => `${cart}\n\nIn ${area} the delivery fee depends on the block. Which block are you in? Then I will give you the full total with delivery.`,
+    totalNeedsType: (cart) => `${cart}\n\nIs it for delivery or pickup? For delivery, the fee of your area is added to the total.`,
+    // Opening hours (flow.js, closedState): said before the order is taken, with the offer to send it at opening.
+    closedNow: (opens, offer = true) => `We are closed right now${opens ? ` and open again ${opens}` : ''}.${opens && offer ? ' I can keep your order and send it to you to confirm as soon as we open. You can also tell me a time you want it.' : ''}`,
+    scheduleOffer: (opens) => `I can keep your order and send it to you to confirm as soon as we open (${opens}). You can also tell me a time you want it.`,
+    scheduleButton: 'Send at opening',
+    scheduleNoButton: 'No, thanks',
+    scheduled: (opens) => `Done: your order is kept, and I will send it to you to confirm ${opens}. Nothing is placed before you confirm.`,
+    scheduleDeclined: 'Okay. Your cart is kept: you can order any time we are open.',
+    scheduleOpenNow: 'We are open now, so you can order right away.',
+    scheduledReady: 'We are open now! Here is the order you asked me to keep:',
+    requestedNoted: (when) => `Noted: you want it ${when}. It will be on your order summary and sent to the kitchen with the order.`,
+    requestedClosed: (time, opens) => `We are closed at ${time}${opens ? `; we open ${opens}` : ''}. Please choose a time when we are open.`,
+    requestedCleared: 'Okay, as soon as possible then.',
+    requestedPassed: 'The time you asked for has passed, so the order is for as soon as possible now.',
+    complaintAlready: (ref) => `Your complaint is already with our team under reference ${ref}. If something else went wrong, tell me what happened.`,
+    // One ticket per problem: more about the same one goes into it (flow.js, logComplaint).
+    complaintAdded: (ref) => `I've added this to your complaint ${ref}, so our team sees it all together.`,
+    complaintAddAsk: (ref) => `Your complaint ${ref} is already with our team. Tell me what you want to add and I will put it in the same complaint.`,
+    complaintLive: (n) => `Your order ${n} is not delivered yet, so I've alerted our team right away.`,
+    // "Cancel my order" (flow.js, cancelOrderReply): only the website cancels, and only an order not paid yet.
+    hoursAre: (hours) => `Our working hours: ${hours}.`,
+    cancelAsk: (n) => `Do you want to cancel order ${n}?`,
+    cancelYesButton: 'Yes, cancel it',
+    cancelNoButton: 'No, keep it',
+    cancelDone: (n) => `Order ${n} is cancelled. Please don't use its old payment link. If you already paid by mistake, our team will refund you.`,
+    cancelKept: (n) => `Okay, order ${n} stays as it is.`,
+    cancelAlready: (n) => `Order ${n} is already cancelled.`,
+    cancelPaid: (n) => `Order ${n} is already paid, so I did not cancel it.`,
+    cancelPaidLate: (n) => `Order ${n} is cancelled, but a payment for it reached us, so our team needs to sort out the refund.`,
+    cancelInKitchen: (n) => `Order ${n} is already with the kitchen, so I cannot cancel it here.`,
+    cancelNotHere: (n) => `I cannot cancel order ${n} here.`,
+    cancelFailed: (n) => `I could not cancel order ${n} just now, so our team will check it.`,
+    cancelNoOrder: 'I cannot find an order of yours to cancel. If you mean the items in your cart, say "clear my cart".',
+    kitchenCancel: (phone, n, why, inChat = false) => `URGENT: customer ${phone} wants to cancel order ${n}, not done by the bot: ${why}.${inChat ? ' Reply in the dashboard Inbox.' : ' Please contact them.'}`,
+    // "Order again" (flow.js, orderAgainReply): the last order rebuilt from today's menu, never placed without a yes.
+    againRow: (n) => ({ id: 'menu:again', title: 'Order again', description: n ? `Repeat your last order ${n}` : 'Repeat your last order' }),
+    noPastOrder: (n = null) =>
+      n ? `I don't have the items of your last order ${n} saved, so I can't repeat it. Here is our menu:` : "I can't find a past order from this number to repeat. Here is our menu:",
+    againNothingLeft: (n, names) => `None of the items from your last order ${n} can be ordered right now (${names.join(', ')}). Here is our menu:`,
+    againIntro: (n) => `Here is your last order ${n} again, at today's prices. Nothing is placed until you confirm, and you can still change or cancel it.`,
+    againSoldOut: (names) => `Sold out right now, so left out: ${names.join(', ')}.`,
+    againGone: (names) => `No longer on our menu, so left out: ${names.join(', ')}.`,
+    againNeedChoice: (names) => `Left out because the option you had is no longer offered: ${names.join(', ')}. Tell me which option you'd like if you want it.`,
+    againOptionsGone: (pairs) => `No longer offered, so taken off: ${pairs.map(([item, options]) => `${options.join(', ')} on ${item}`).join('; ')}.`,
+    againSameAddress: (address, pin = false) => `Last time it went to: ${address}${pin ? ' (with your map pin)' : ''}.\nDeliver to the same address?`,
+    againSameBranch: (name) => `Last time you picked it up from our ${name} branch.\nPick it up there again?`,
+    againSameAddressButton: 'Same address',
+    againOtherAddressButton: 'Another address',
+    againPickupButton: 'Pickup instead',
+    againSameBranchButton: 'Same branch',
+    againOtherBranchButton: 'Another branch',
+    againDeliveryButton: 'Delivery instead',
     notAdded: (items, many = false) => `I did not add ${items} to your cart, because I am not sure you asked for ${many ? 'them' : 'it'}. Reply "yes" if you want ${many ? 'them' : 'it'}.`,
     deliveryAreas: (groups) =>
       ['We deliver to these areas:', ...groups.map(([branch, areas]) => `${branch ? `*From our ${branch} branch*\n` : ''}${areas.join(', ')}`), 'Send me your area and I will tell you the delivery fee.'].join('\n\n'),
@@ -284,7 +364,7 @@ const dictionary = {
     kitchenFeedback: (n, rating, comment) => `Feedback for order ${n}: ${rating}/5${comment ? ` — "${comment}"` : ''}`,
   },
   ar: {
-    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, onlineWays, paymentRefused, hasPin, branch }) =>
+    reviewOrder: ({ cart, customer: c, orderType, pricing, promo = null, paymentMethod, onlineWays, paymentRefused, hasPin, branch, requested = null }) =>
       [
         'راجع طلبك لو سمحت:',
         cart,
@@ -295,6 +375,7 @@ const dictionary = {
             : 'استلام من المطعم'
           : `${feeLine('ar', promo, pricing)}\nالتوصيل إلى: ${addressLine(c, 'ar')}${hasPin ? (c.block && c.building ? ' (وصلني الموقع على الخريطة)' : ' (السايق يمشي على موقعك بالخريطة)') : ''}`,
         ...chargeLines('ar', pricing),
+        requested ? `الوقت المطلوب: ${requested}` : null,
         c.notes ? WORDS.ar.notes(c.notes) : null,
         paymentLine('ar', paymentMethod, orderType, paymentRefused, onlineWays),
         WORDS.ar.total(pricing.total),
@@ -321,18 +402,18 @@ const dictionary = {
     tooManyMessages: 'وصلتني رسائل كثيرة منك في وقت قصير، فبوقف شوي. جرّب مرة ثانية بعد شوي، أو اطلب من موقعنا.',
     aiUnavailable: 'مساعد الطلبات غير متاح للحظات — جرّب مرة ثانية بعد قليل.',
     closed: (hours) => `المطعم مغلق حالياً.${hours ? ` أوقات العمل: ${hours}.` : ''} تقدر تقول لي طلبك وأجهزه لك أول ما نفتح.`,
-    minimumOrder: (min) => `الحد الأدنى للطلب ${money(min)} — أضيف لك شي ثاني؟`,
+    minimumOrder: (min) => `الحد الأدنى للطلب ${money(min, 'ar')} — أضيف لك شي ثاني؟`,
     pinNeeds: (area, building) =>
       `مشكور، وصلني موقعك. ${area && building ? 'في أي منطقة، وشنو رقم البيت أو المبنى؟' : area ? 'في أي منطقة؟ (مثلاً الفنطاس أو السالمية)' : 'شنو رقم البيت أو المبنى؟'}`,
     areaCheck: (area) => `للتأكيد، منطقتك *${area}*؟`,
     areaYes: 'إي نعم',
     areaNo: 'لا، منطقة ثانية',
     deliveryTerms: (area, fee, min) =>
-      `التوصيل إلى ${area}: ${fee === null ? 'رسوم التوصيل على حسب القطعة، أبينها لك أول ما تعطيني القطعة' : `رسوم التوصيل ${money(fee)}`}${min > 0 ? `، والحد الأدنى للطلب ${money(min)}` : ''}.`,
+      `التوصيل إلى ${area}: ${fee === null ? 'رسوم التوصيل على حسب القطعة، أبينها لك أول ما تعطيني القطعة' : `رسوم التوصيل ${money(fee, 'ar')}`}${min > 0 ? `، والحد الأدنى للطلب ${money(min, 'ar')}` : ''}.`,
     orderPlaced: (number, total, items) =>
-      `تم تأكيد الطلب ${number}.${items ? `\n${items}` : ''}\nالمجموع: ${money(total)}. المطبخ استلم الطلب وبخبرك هنا بكل جديد.`,
+      `تم تأكيد الطلب ${number}.${items ? `\n${items}` : ''}\nالمجموع: ${money(total, 'ar')}. المطبخ استلم الطلب وبخبرك هنا بكل جديد.`,
     payNow: (number, total, link, items, ways) =>
-      `تم حفظ الطلب ${number} — المجموع ${money(total)}.${items ? `\n${items}` : ''}\nادفع بأمان عن طريق ${waysText('ar', ways)} من هنا:\n${link}\n\nيبدأ المطبخ فور استلام الدفع.`,
+      `تم حفظ الطلب ${number} — المجموع ${money(total, 'ar')}.${items ? `\n${items}` : ''}\nادفع بأمان عن طريق ${waysText('ar', ways)} من هنا:\n${link}\n\nيبدأ المطبخ فور استلام الدفع.`,
     welcome: 'هلا والله ومرحبا فيك في مدورة! 👋 تقدر تطلب بالكتابة أو برسالة صوتية. شنو تحب تسوي؟',
     menuPrompt: 'شلون أقدر أخدمك؟',
     menuButton: 'القائمة',
@@ -407,7 +488,7 @@ const dictionary = {
     paymentPageDown: 'ما قدرنا نفتح صفحة الدفع الحين، فما تم تسجيل الطلب وما انخصم شي. هذا طلبك مرة ثانية، أكده بعد شوي:',
     reviewChanged: 'صار تغيير على طلبك من بعد الملخص (سعر أو رسوم أو صنف ما عاد متوفر)، فما تم تسجيله. هذا طلبك مثل ما هو الحين:',
     reviewOutdated: 'هالزر حق ملخص قديم. هذا طلبك مثل ما هو الحين:',
-    totalChanged: (n, shown, real, contact) => `طلبك ${n} يحتاج مراجعة السعر. نظام المطعم حسبه ${money(real)}، وفي ملخصك كان ${money(shown)}. انتظر الفريق يراجع السعر قبل لا تدفع أو تطلب مرة ثانية.${contact ? ` تقدر تتصل علينا على ${contact}.` : ''}`,
+    totalChanged: (n, shown, real, contact) => `طلبك ${n} يحتاج مراجعة السعر. نظام المطعم حسبه ${money(real, 'ar')}، وفي ملخصك كان ${money(shown, 'ar')}. انتظر الفريق يراجع السعر قبل لا تدفع أو تطلب مرة ثانية.${contact ? ` تقدر تتصل علينا على ${contact}.` : ''}`,
     priceNotConfirmed: (contact = null) =>
       `نظام المطعم حسب الطلب بسعر غير اللي في الملخص، فما تم تسجيله وما انخصم شي. جرّب مرة ثانية بعد شوي.${contact ? ` وتقدر تتصل علينا على ${contact}.` : ''}`,
     orderPendingCheck: (contact = null) =>
@@ -456,11 +537,66 @@ const dictionary = {
     feedbackThanks: 'شكراً على ملاحظاتك — توصل للفريق مباشرة. نشوفك المرة الجاية!',
     lastOrderStatus: (n, status) => `آخر طلب لك ${n} حالته الآن: ${dictionary.ar.statusLabel[status] || status}.`,
     awaitingPayment: (n, total, link, ways) =>
-      `آخر طلب لك ${n} حالته الآن: ينتظر الدفع. المطبخ يبدأ أول ما يتم الدفع.${link ? `\nادفع${Number.isFinite(total) ? ` ${money(total)}` : ''} بأمان عن طريق ${waysText('ar', ways)} من هني:\n${link}` : ''}`,
+      `آخر طلب لك ${n} حالته الآن: ينتظر الدفع. المطبخ يبدأ أول ما يتم الدفع.${link ? `\nادفع${Number.isFinite(total) ? ` ${money(total, 'ar')}` : ''} بأمان عن طريق ${waysText('ar', ways)} من هني:\n${link}` : ''}`,
     noOrders: (contact = null) => `ما لقيت طلب قريب من هالرقم.${contact ? ` إذا طلبت قبل، اتصل علينا على ${contact} وتأكد من طلبك.` : ' إذا طلبت قبل، تأكد من المطعم لو سمحت.'}`,
     cartCleared: 'السلة فاضية الحين. شنو تبي تطلب؟',
     cartIntro: 'هذي سلتك:',
     cartEmpty: 'سلتك فاضية. شنو تحب تطلب؟',
+    addAsk: (many) => (many ? 'أضيفهم لسلتك؟' : 'أضيفه لسلتك؟'),
+    addYesButton: 'إي، ضيفه',
+    addNoButton: 'لا، شكراً',
+    notAddedOk: 'تمام، ما ضفته. تبي شي ثاني؟',
+    anythingElse: 'تبي شي ثاني ولا أكمل لك الطلب؟',
+    totalText: (parts) => `حسابك:\n${totalLines('ar', parts)}`,
+    totalNeedsArea: (cart) => `${cart}\n\nرسوم التوصيل تعتمد على منطقتك. بأي منطقة أنت؟ وأقول لك الحساب كامل مع التوصيل.`,
+    totalNeedsBlock: (cart, area) => `${cart}\n\nفي ${area} رسوم التوصيل تعتمد على القطعة. أي قطعة؟ وأقول لك الحساب كامل مع التوصيل.`,
+    totalNeedsType: (cart) => `${cart}\n\nتبيه توصيل ولا استلام من الفرع؟ للتوصيل تنضاف رسوم منطقتك على الحساب.`,
+    closedNow: (opens, offer = true) => `إحنا مسكرين الحين${opens ? ` ونفتح ${opens}` : ''}.${opens && offer ? ' أقدر أحفظ لك طلبك وأرسله لك تأكده أول ما نفتح. وتقدر تقول لي الوقت اللي تبيه فيه.' : ''}`,
+    scheduleOffer: (opens) => `أقدر أحفظ لك طلبك وأرسله لك تأكده أول ما نفتح (${opens}). وتقدر تقول لي الوقت اللي تبيه فيه.`,
+    scheduleButton: 'أرسله أول ما تفتحون',
+    scheduleNoButton: 'لا، شكراً',
+    scheduled: (opens) => `تم: حفظت طلبك، وبرسله لك تأكده ${opens}. ما راح ينرسل الطلب قبل ما تأكده.`,
+    scheduleDeclined: 'تمام. سلتك محفوظة: تقدر تطلب أي وقت وإحنا فاتحين.',
+    scheduleOpenNow: 'إحنا فاتحين الحين، تقدر تطلب على طول.',
+    scheduledReady: 'فتحنا! هذا الطلب اللي طلبت مني أحفظه:',
+    requestedNoted: (when) => `تم: تبيه ${when}. بيكون بملخص طلبك وينرسل للمطبخ مع الطلب.`,
+    requestedClosed: (time, opens) => `إحنا مسكرين الساعة ${time}${opens ? `، ونفتح ${opens}` : ''}. اختر وقت وإحنا فاتحين لو سمحت.`,
+    requestedCleared: 'تمام، بأسرع وقت عيل.',
+    requestedPassed: 'الوقت اللي طلبته راح، فالطلب الحين بأسرع وقت.',
+    complaintAlready: (ref) => `شكواك عند فريقنا برقم ${ref}. إذا صار شي ثاني قول لي شنو صار.`,
+    complaintAdded: (ref) => `ضفت هالكلام على شكواك رقم ${ref}، عشان فريقنا يشوفها كلها مع بعض.`,
+    complaintAddAsk: (ref) => `شكواك رقم ${ref} عند فريقنا. قول لي شنو تبي تضيف وبحطه على نفس الشكوى.`,
+    complaintLive: (n) => `طلبك ${n} للحين ما توصل، فبلغت فريقنا على طول.`,
+    hoursAre: (hours) => `أوقات الدوام: ${hours}.`,
+    cancelAsk: (n) => `تبي تلغي الطلب ${n}؟`,
+    cancelYesButton: 'إي، ألغه',
+    cancelNoButton: 'لا، خله',
+    cancelDone: (n) => `الطلب ${n} انلغى. لا تستخدم رابط الدفع القديم لو سمحت. إذا دفعت بالغلط، فريقنا بيرجع لك المبلغ.`,
+    cancelKept: (n) => `تمام، الطلب ${n} باقي مثل ما هو.`,
+    cancelAlready: (n) => `الطلب ${n} ملغي من قبل.`,
+    cancelPaid: (n) => `الطلب ${n} مدفوع، فما لغيته.`,
+    cancelPaidLate: (n) => `الطلب ${n} ملغي، بس وصلنا دفع له، ففريقنا لازم يرتب استرجاع المبلغ.`,
+    cancelInKitchen: (n) => `الطلب ${n} صار عند المطبخ، فما أقدر ألغيه من هني.`,
+    cancelNotHere: (n) => `ما أقدر ألغي الطلب ${n} من هني.`,
+    cancelFailed: (n) => `ما قدرت ألغي الطلب ${n} الحين، ففريقنا بيشيك عليه.`,
+    cancelNoOrder: 'ما لقيت لك طلب ألغيه. إذا تقصد الأغراض اللي بالسلة، قول "فضي السلة".',
+    againRow: (n) => ({ id: 'menu:again', title: 'اطلب نفس الطلب', description: n ? `كرر آخر طلب لك ${n}` : 'كرر آخر طلب لك' }),
+    noPastOrder: (n = null) =>
+      n ? `ما عندي أصناف آخر طلب لك ${n} محفوظة، فما أقدر أكرره. هذا المنيو:` : 'ما لقيت طلب سابق من هالرقم عشان أكرره. هذا المنيو:',
+    againNothingLeft: (n, names) => `ولا صنف من آخر طلب لك ${n} متوفر الحين (${names.join('، ')}). هذا المنيو:`,
+    againIntro: (n) => `هذا آخر طلب لك ${n} مرة ثانية، بأسعار اليوم. ما راح ينرسل الطلب إلا بعد ما تأكده، وتقدر تغيّره أو تلغيه.`,
+    againSoldOut: (names) => `خالص الحين، وما حطيته بالطلب: ${names.join('، ')}.`,
+    againGone: (names) => `ما عاد موجود بالمنيو، وما حطيته بالطلب: ${names.join('، ')}.`,
+    againNeedChoice: (names) => `ما حطيته بالطلب لأن الخيار اللي اخترته ما عاد متوفر: ${names.join('، ')}. قول لي أي خيار تبي إذا تبيه.`,
+    againOptionsGone: (pairs) => `هالإضافات ما عادت متوفرة وشلتها: ${pairs.map(([item, options]) => `${options.join('، ')} من ${item}`).join('؛ ')}.`,
+    againSameAddress: (address, pin = false) => `المرة الماضية وصلناه على: ${address}${pin ? ' (مع موقعك على الخريطة)' : ''}.\nنوصله على نفس العنوان؟`,
+    againSameBranch: (name) => `المرة الماضية استلمته من فرع ${name}.\nتستلمه من نفس الفرع؟`,
+    againSameAddressButton: 'نفس العنوان',
+    againOtherAddressButton: 'عنوان ثاني',
+    againPickupButton: 'استلام من الفرع',
+    againSameBranchButton: 'نفس الفرع',
+    againOtherBranchButton: 'فرع ثاني',
+    againDeliveryButton: 'أبي توصيل',
     notAdded: (items, many = false) => `ما ضفت ${items} للسلة، لأني مو متأكد إنك ${many ? 'طلبتهم' : 'طلبته'}. رد "إي" إذا ${many ? 'تبيهم' : 'تبيه'}.`,
     deliveryAreas: (groups) =>
       ['نوصل لهالمناطق:', ...groups.map(([branch, areas]) => `${branch ? `*من فرع ${branch}*\n` : ''}${areas.join('، ')}`), 'اكتب لي منطقتك وأقول لك رسوم التوصيل.'].join('\n\n'),

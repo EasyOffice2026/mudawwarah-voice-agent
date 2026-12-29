@@ -24,7 +24,7 @@ test('the order form has a quantity picker per item, fits WhatsApp limits and ca
   const [first, second] = flow.screens;
   assert.deepEqual(first.layout.children.slice(0, 3), [
     { type: 'TextSubheading', text: 'سندويتشات · Sandwiches' },
-    { type: 'TextBody', text: 'سندويتش 0 · Sandwich 0 — 0.650 KWD' },
+    { type: 'TextBody', text: 'سندويتش 0 · Sandwich 0 — 0.650\u00A0KWD' },
     { type: 'Dropdown', name: 'q_s_0', label: 'الكمية · Qty', required: false, 'data-source': Array.from({ length: 10 }, (_, i) => ({ id: String(i + 1), title: String(i + 1) })) },
   ]);
   const next = first.layout.children.at(-1)['on-click-action'];

@@ -30,6 +30,34 @@ export const config = {
   menuHidden: process.env.MENU_HIDDEN_CATEGORIES || 'c007cec4-3041-4d19-b47b-77923b715208,ice-cream-modawrah',
   // A shared pin replaces the street and, where the fee allows it, the block. The house number stays required.
   pinReplacesAddress: process.env.PIN_REPLACES_ADDRESS !== 'false',
+  // A new item goes into the cart only after its price was shown to the customer (flow.js, priceGate). "false" adds
+  // at once, as before.
+  // The client's choice (2026-12-24): a new item goes into the cart at once, its price said above the cart.
+  priceBeforeAdd: process.env.PRICE_BEFORE_ADD === 'true',
+  // Opening hours for a branch the website gives no weekly hours for, in Kuwait time, written like TEAM_HOURS
+  // ("Sat-Thu 11:00-23:00, Fri 14:00-23:00"). Empty: such a branch counts as open.
+  storeHours: process.env.STORE_HOURS || '',
+  // "Cancel my order" from WhatsApp: the bot asks the website to cancel an order that is not paid yet
+  // (POST /orders/:id/cancel-unpaid, with SUPPORT_INBOX_KEY). Off until the website has that endpoint: "true" turns
+  // it on. Off, a request to cancel goes to the team as a "talk to our team" request.
+  cancelUnpaid: process.env.CANCEL_UNPAID_ORDERS === 'true',
+  // The day's report from the website (GET /reports/daily/text, with SUPPORT_INBOX_KEY), sent every night on
+  // WhatsApp (src/dailyReport.js). Off while DAILY_REPORT_TO is empty.
+  dailyReport: {
+    // Who gets it: WhatsApp numbers with country code, "," between them (spaces inside a number are fine).
+    to: (process.env.DAILY_REPORT_TO || '')
+      .split(/[,;|\n]+/)
+      .map((n) => n.replace(/\D/g, '').replace(/^00/, ''))
+      .filter(Boolean),
+    // When, in Kuwait time (HH:MM). Before 06:00 it is the report of the day that just ended.
+    time: process.env.DAILY_REPORT_TIME || '23:30',
+    lang: process.env.DAILY_REPORT_LANG === 'ar' ? 'ar' : 'en',
+    // An approved Meta message template, for a number that has not written to the bot in the last 24 hours (when
+    // WhatsApp allows no plain message). Its body takes 2 values: {{1}} the date, {{2}} the report on one line.
+    template: process.env.DAILY_REPORT_TEMPLATE || '',
+    // The template's language code exactly as approved in Meta ("en", "en_US", "ar"). Empty: DAILY_REPORT_LANG.
+    templateLang: process.env.DAILY_REPORT_TEMPLATE_LANG || '',
+  },
   // A server key for Google's Geocoding API: the area and street are then read from a shared pin (src/places.js).
   googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '',
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
@@ -92,11 +120,13 @@ export const config = {
     // After a staff answer from the inbox, the bot stays quiet for that customer this long (or until handed back).
     holdMinutes: Number(process.env.SUPPORT_HOLD_MINUTES || 30),
     // When the team answers chats, in Kuwait time, e.g. "Sat-Thu 10:00-23:00, Fri 14:00-23:00" (teamHours.js).
-    // Outside them, "talk to our team" says when someone will reply. Empty: the team is taken to be always there.
+    // Outside them, "talk to our team" says when someone will reply. Empty: the website's (Admin -> Settings ->
+    // WhatsApp team alerts, teamSettings.js); without those either, the team is taken to be always there.
     teamHours: process.env.TEAM_HOURS || '',
   },
   kitchen: {
-    // WhatsApp number (digits only, with country code) that receives a copy of every new order.
+    // WhatsApp number (digits only, with country code) that receives a copy of every new order and the team's alerts.
+    // Empty: the number the owner saved on the website (teamSettings.js, teamNumber), if any.
     whatsappNumber: process.env.KITCHEN_WHATSAPP_NUMBER || '',
     pollSeconds: Number(process.env.ORDER_POLL_SECONDS || 30),
     // After this long an unpaid online order is treated as abandoned and stops being tracked.

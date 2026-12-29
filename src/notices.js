@@ -30,6 +30,8 @@ const KEEP_MS = 3 * 24 * 60 * 60 * 1000;
 // (131026), is not on the test list (131030), blocked or limited by Meta (131031, 131049, 131050, 130472, 368),
 // or the message itself is not accepted (131051, 131021).
 const PERMANENT = new Set([131026, 131047, 131030, 131031, 131049, 131050, 130472, 131051, 131021, 368]);
+// The number has not written in the last 24 hours: only an approved template reaches it.
+const WINDOW_CLOSED = 131047;
 
 const tail = (number) => `…${String(number || '').slice(-4)}`;
 
@@ -60,11 +62,16 @@ export const load = () => {
 };
 load();
 
-const giveUp = (notice, why) => {
+const giveUp = (notice, why, codes = []) => {
   Object.assign(notice, { state: 'FAILED', settledAt: Date.now(), error: why || notice.error });
   console.error(`[notices] gave up on the ${notice.kind} notice to ${notice.audience === 'team' ? 'the team' : tail(notice.to)}: ${notice.error || 'no reason given'}`);
   // What the customer is told when the team could not be reached after all.
   if (notice.fallback) queue({ ...notice.fallback, id: `fallback:${notice.id}`, audience: 'customer', kind: 'team-unreachable' });
+  // Refused because the 24-hour window is closed: the same news once more, as the approved template given for it.
+  if (notice.windowFallback && codes.includes(WINDOW_CLOSED)) {
+    console.log(`[notices] the 24-hour window to ${tail(notice.to)} is closed: sending the ${notice.kind} notice as its template`);
+    queue({ id: `${notice.id}:template`, to: notice.to, audience: notice.audience, kind: notice.kind, message: notice.windowFallback });
+  }
 };
 
 /**
@@ -72,8 +79,10 @@ const giveUp = (notice, why) => {
  * what it is about (an order id): notices to one number about one subject go out in the order they were queued.
  * `replaces`: older notices with the same key that were never sent are dropped (the status they announce is over).
  * `fallback`: { to, message } for the customer, sent if this notice (to the team) is given up on.
+ * `windowFallback`: a template message ({ type: 'template', template }) sent instead when WhatsApp refuses this one
+ * because the number has not written in the last 24 hours.
  */
-export function queue({ id = crypto.randomUUID(), to, audience = 'customer', kind, subject = null, message, replaces = null, fallback = null }) {
+export function queue({ id = crypto.randomUUID(), to, audience = 'customer', kind, subject = null, message, replaces = null, fallback = null, windowFallback = null }) {
   if (notices.has(id)) return notices.get(id);
   const now = Date.now();
   if (replaces) {
@@ -82,17 +91,23 @@ export function queue({ id = crypto.randomUUID(), to, audience = 'customer', kin
     }
   }
   counter += 1;
-  const notice = { id, seq: counter, to, audience, kind, subject, message, replaces, fallback, state: 'QUEUED', tries: 0, nextTryAt: now, waId: null, error: null, createdAt: now, sentAt: null, settledAt: null };
+  const notice = { id, seq: counter, to, audience, kind, subject, message, replaces, fallback, windowFallback, state: 'QUEUED', tries: 0, nextTryAt: now, waId: null, error: null, createdAt: now, sentAt: null, settledAt: null };
   notices.set(id, notice);
   persist();
   return notice;
 }
 
+/** text (`inbox: false` keeps it out of the dashboard's inbox), buttons, or an approved template. */
+const deliver = (to, message) => {
+  if (message.type === 'buttons') return wa.sendButtons(to, message.text, message.buttons);
+  if (message.type === 'template') return wa.sendTemplate(to, message.template);
+  return wa.sendText(to, message.text, { inbox: message.inbox !== false });
+};
+
 const attempt = async (notice, now) => {
   notice.tries += 1;
   try {
-    const { message } = notice;
-    const body = message.type === 'buttons' ? await wa.sendButtons(notice.to, message.text, message.buttons) : await wa.sendText(notice.to, message.text);
+    const body = await deliver(notice.to, notice.message);
     const waId = body?.messages?.[0]?.id || null;
     Object.assign(notice, { state: 'SENT', sentAt: now, waId, error: null });
     if (waId) byMessage.set(waId, notice.id);
@@ -100,7 +115,9 @@ const attempt = async (notice, now) => {
     return true;
   } catch (error) {
     notice.error = String(error.message || error).slice(0, 300);
-    if (notice.tries >= MAX_TRIES) giveUp(notice);
+    // Refused at once for a closed window: another try of the same message cannot help, its template can.
+    if (notice.windowFallback && Number(error.code) === WINDOW_CLOSED) giveUp(notice, null, [WINDOW_CLOSED]);
+    else if (notice.tries >= MAX_TRIES) giveUp(notice);
     else notice.nextTryAt = now + RETRY_MS[notice.tries - 1];
     persist();
     return false;
@@ -153,7 +170,7 @@ export const onStatus = ({ id, status, errors = [] }, { now = Date.now() } = {})
     notice.error = errors.map((e) => `${e.code} ${e.title || ''}`.trim()).join('; ') || 'not delivered';
     byMessage.delete(id);
     notice.waId = null;
-    if (codes.some((c) => PERMANENT.has(c)) || notice.tries >= MAX_TRIES) giveUp(notice);
+    if (codes.some((c) => PERMANENT.has(c)) || notice.tries >= MAX_TRIES) giveUp(notice, null, codes);
     else Object.assign(notice, { state: 'QUEUED', nextTryAt: now + RETRY_MS[notice.tries - 1] });
   }
   persist();

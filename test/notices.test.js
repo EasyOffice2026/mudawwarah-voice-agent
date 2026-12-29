@@ -234,7 +234,8 @@ test('a complaint and "not received" promise a call back only when the team was 
   assert.match(textsTo(KITCHEN).at(-1), /^Complaint C-\d{4}-\d{4} from 96550001111: "the food arrived cold"$/);
 
   refuse.add(KITCHEN);
-  sessions.get(PHONE).complaint = { stage: 'DESCRIBE' };
+  // A new ticket (more about an open one goes into it: see cancelComplaints.test.js).
+  Object.assign(sessions.get(PHONE), { complaint: { stage: 'DESCRIBE' }, lastComplaint: null });
   await quietly(() => handleInbound({ phone: PHONE, text: 'and the bread was missing' }));
   assert.match(textsTo(PHONE).at(-1), /^Your complaint is logged as C-\d{4}-\d{4}b?\. I could not reach our team on WhatsApp just now\. Please call us on \+965 2200 1111\.$/);
   assert.equal(orders.listComplaints().length, 2, 'the complaint is logged either way');

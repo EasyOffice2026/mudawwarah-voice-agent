@@ -188,6 +188,75 @@ test('one invalid inbox entry does not prevent the others from reaching the dash
   assert.deepEqual(accepted, ['first', 'last']);
 });
 
+test('every inbox copy has an id the website takes, so one copy without an id never blocks the others', async () => {
+  // The website's supportLogSchema: an id of 1 to 200 characters once trimmed, or the whole batch is refused.
+  const accepted = [];
+  logAnswer = (entries) => {
+    if (entries.some((e) => typeof e.id !== 'string' || !e.id.trim() || e.id.trim().length > 200)) return { status: 400, json: { error: 'id' } };
+    accepted.push(...entries);
+    return { json: { ok: true } };
+  };
+  const long = 'x'.repeat(300);
+  support.record({ phone: PHONE, body: 'no id at all' });
+  support.record({ id: undefined, phone: PHONE, body: 'id undefined' });
+  support.record({ id: null, phone: PHONE, body: 'id null' });
+  support.record({ id: '   ', phone: PHONE, body: 'id blank' });
+  support.record({ id: 42, phone: PHONE, body: 'id a number' });
+  support.record({ id: long, phone: PHONE, body: 'id too long' });
+  support.record({ id: long, phone: PHONE, body: 'id too long, sent again' });
+  support.record({ id: 'complaint:C-TEST1', phone: PHONE, kind: 'COMPLAINT', body: 'a good id' });
+  // A message that went out while WhatsApp gave back no message id (noteSent passes id: undefined).
+  support.noteSent({ to: PHONE, type: 'text', text: { body: 'sent without a message id' } }, undefined);
+  support.noteSent({ to: PHONE, type: 'text', text: { body: 'sent with one' } }, 'wamid.TEST2');
+
+  assert.equal(await support.flush(), true);
+  assert.equal(calls.filter((c) => c.url.endsWith('/support/log')).length, 1, 'all in one batch: none was refused');
+  assert.equal(accepted.length, 10);
+  for (const entry of accepted) assert.ok(typeof entry.id === 'string' && entry.id.length >= 1 && entry.id.length <= 200, entry.body);
+  const idOf = (body) => accepted.find((e) => e.body === body).id;
+  assert.equal(idOf('id a number'), '42');
+  assert.equal(idOf('a good id'), 'complaint:C-TEST1');
+  assert.equal(idOf('sent with one'), 'wa:wamid.TEST2');
+  assert.match(idOf('id too long'), /^h:[0-9a-f]{64}$/);
+  assert.equal(idOf('id too long, sent again'), idOf('id too long'), 'the same long id stays the same, so the website takes it once');
+  const others = accepted.filter((e) => !e.body.startsWith('id too long')).map((e) => e.id);
+  assert.equal(new Set(others).size, others.length, 'a new id is unique each time');
+});
+
+test('copies saved on disk without an id get one when they are read back, and go out with the rest', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-ids-'));
+  const realDir = config.dataDir;
+  config.dataDir = dir;
+  try {
+    const at = '2026-12-24T10:00:00.000Z';
+    fs.writeFileSync(path.join(dir, 'support-outbox.json'), JSON.stringify([
+      { at, phone: PHONE, direction: 'INBOUND', kind: 'MESSAGE', body: 'saved without an id' },
+      { id: '', at, phone: PHONE, direction: 'OUTBOUND', kind: 'MESSAGE', body: 'saved with an empty id' },
+      { id: 'in:wamid.TEST3', at, phone: PHONE, direction: 'INBOUND', kind: 'MESSAGE', body: 'saved with an id' },
+      null,
+    ]));
+    const sent = [];
+    logAnswer = (entries) => {
+      if (entries.some((e) => typeof e.id !== 'string' || !e.id.trim())) return { status: 400, json: { error: 'id' } };
+      sent.push(...entries);
+      return { json: { ok: true } };
+    };
+    assert.equal(support.resume(), 3, 'the empty line is left out');
+    const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'support-outbox.json'), 'utf8'));
+    assert.ok(onDisk.every((e) => typeof e.id === 'string' && e.id), 'the ids are saved back at once');
+    assert.equal(await support.flush(), true);
+    assert.deepEqual(sent.map((e) => e.body), ['saved without an id', 'saved with an empty id', 'saved with an id']);
+    assert.equal(sent[2].id, 'in:wamid.TEST3');
+  } finally {
+    support.clearAll();
+    config.dataDir = realDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the bot remains active when WhatsApp returns no message ID for a staff reply', async () => {
   sendAnswer = () => ({ json: {} });
   assert.equal((await post('/support/reply', { phone: PHONE, text: 'Hi' })).status, 502);

@@ -32,6 +32,8 @@ const request = async (path, init = {}, timeoutMs = TIMEOUT_MS) => {
     // The website's own reason, when it gives one in a form a program can read ({ details: { code } }).
     error.code = body?.details?.code || null;
     error.details = body?.details && typeof body.details === 'object' && !Array.isArray(body.details) ? body.details : null;
+    // The whole answer, for an endpoint whose refusal is itself an answer (cancel-unpaid's 409 "not_cancellable").
+    error.body = body && typeof body === 'object' && !Array.isArray(body) ? body : null;
     throw error;
   }
   // "200" with a page that is not JSON (a host's "starting up" page) is an outage, not an answer.
@@ -58,8 +60,8 @@ const list = async (path) => {
 };
 
 /** The settings are one object of named values; a list or a bare value in their place is an outage. */
-const object = async (path) => {
-  const body = await request(path);
+const object = async (path, init) => {
+  const body = await request(path, init);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     const error = new Error(`Mdawra API ${path} did not answer with settings`);
     error.status = 502;
@@ -172,3 +174,39 @@ export const orderFailure = (error) => {
 };
 
 export const trackOrder = (id) => request(`/orders/track/${id}`);
+
+/**
+ * Asks the website to cancel an order its customer has not paid (POST /orders/:id/cancel-unpaid). The website asks
+ * the payment gateway first and cancels only an order still waiting for its online payment, so a payment already
+ * made is never lost. Only the bot may call it (X-Support-Key, the website's WHATSAPP_BOT_KEY), and only with the
+ * phone the order was placed with. Answers { result: 'cancelled' | 'already_paid', paid, orderNumber, status, ... };
+ * 409 with result 'not_cancellable' is an answer too (error.body), any other failure throws.
+ */
+export const cancelUnpaid = (id, phone) =>
+  request(`/orders/${encodeURIComponent(id)}/cancel-unpaid`, { method: 'POST', headers: { 'X-Support-Key': config.support.key }, body: JSON.stringify({ phone: String(phone || '') }) });
+
+/**
+ * One day's report as a short message, all branches (GET /reports/daily/text, website feat/daily-report), by the
+ * key the bot shares with the support inbox: { date, branchId, lang, text }. `date` is YYYY-MM-DD, the restaurant's
+ * calendar day; `lang` en or ar. 401 without the right key, 400 for a bad or future date. An answer without a
+ * text is an outage, never sent as an empty report.
+ */
+export const dailyReportText = async (date, lang = 'en') => {
+  const body = await request(`/reports/daily/text?date=${encodeURIComponent(date)}&lang=${lang === 'ar' ? 'ar' : 'en'}`, {
+    headers: { 'X-Support-Key': config.support.key },
+  });
+  if (typeof body?.text !== 'string' || !body.text.trim()) {
+    const error = new Error('Mdawra API /reports/daily/text answered without a text');
+    error.status = 502;
+    throw error;
+  }
+  return body;
+};
+
+/**
+ * The team's WhatsApp number and hours as the owner saved them (GET /settings/team, website Admin -> Settings ->
+ * WhatsApp team alerts), by the key the bot shares with the support inbox: { teamWhatsappNumber, teamHours }, either
+ * may be empty. Never cached here: teamSettings.js keeps the last answer. 401 without the right key, 404 on a website
+ * that has no team settings yet. Not part of GET /settings, which answers anyone.
+ */
+export const getTeamSettings = () => object('/settings/team', { headers: { 'X-Support-Key': config.support.key } });
