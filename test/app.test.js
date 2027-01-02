@@ -44,7 +44,7 @@ const webhookBody = (message) =>
 
 test('health reports what is configured', async () => {
   const res = await fetch(`${base}/health`);
-  assert.deepEqual(await res.json(), { ok: true, whatsapp: true, openai: true, payment: 'mock', team: true, tenant: 'mdawra' });
+  assert.deepEqual(await res.json(), { ok: true, whatsapp: true, openai: true, payment: 'mock', team: true, complaints: false, tenant: 'mdawra' });
 });
 
 test("health says openai: false, with OpenAI's reason, when the key is set but refused", async () => {

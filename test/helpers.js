@@ -16,6 +16,7 @@ process.env.MENU_PAGE = 'false';
 // Older tests add items at once; the price-first rule (flow.js, priceGate) is switched on by the tests about it.
 process.env.PRICE_BEFORE_ADD = 'false';
 process.env.STORE_HOURS = '';
+process.env.COMPLAINTS_WHATSAPP_NUMBER = '';
 for (const key of ['SUPPORT_INBOX_KEY', 'GOOGLE_MAPS_API_KEY', 'PIN_REPLACES_ADDRESS', 'WHATSAPP_CATALOG_ID', 'WHATSAPP_CATALOG_TOKEN', 'WHATSAPP_ORDER_FLOW_ID', 'WHATSAPP_ORDER_FLOW_MODE', 'WHATSAPP_BUSINESS_ACCOUNT_ID', 'WHATSAPP_APP_SECRET']) {
   process.env[key] ??= '';
 }

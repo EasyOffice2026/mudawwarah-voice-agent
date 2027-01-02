@@ -147,10 +147,11 @@ export const describeOutbound = (payload) => {
   return `[${payload.type}]`;
 };
 
-/** Called by whatsapp.js after every message that went out. Messages to the team's own number are not copied. */
+/** Called by whatsapp.js after every message that went out. Messages to the team's own numbers are not copied. */
 export const noteSent = (payload, waMessageId, { author = null } = {}) => {
   if (!isEnabled() || !payload?.to) return;
-  if (config.kitchen.whatsappNumber && digits(payload.to) === digits(config.kitchen.whatsappNumber)) return;
+  const to = digits(payload.to);
+  if ([config.kitchen.whatsappNumber, config.complaints.whatsappNumber].some((n) => n && digits(n) === to)) return;
   record({ id: waMessageId ? `wa:${waMessageId}` : undefined, phone: payload.to, direction: 'OUTBOUND', kind: 'MESSAGE', body: describeOutbound(payload), waMessageId, author });
 };
 

@@ -224,7 +224,7 @@ const contactText = (phone) => {
   return number;
 };
 
-/** The restaurant's own phone number (from its website settings) and whether a team number gets alerts here. */
+/** The restaurant's own phone number (from its website settings) and whether a complaint alerts anyone here. */
 const teamContact = async (lang) => {
   let contact = null;
   try {
@@ -232,7 +232,7 @@ const teamContact = async (lang) => {
   } catch {
     contact = null;
   }
-  return { contact, alerted: orders.teamIsAlerted() };
+  return { contact, alerted: orders.careIsAlerted() };
 };
 
 /** The pickup branch the customer chose, when the order is for pickup. */
@@ -1005,7 +1005,7 @@ const HANDOFF_REMIND_MS = 10 * 60 * 1000;
 
 /**
  * "Talk to our team" (the menu row, or the model's "human" action). Always in fixed words, never the model's. It is
- * recorded in the dashboard's inbox and the team number is alerted (KITCHEN_WHATSAPP_NUMBER). Then:
+ * recorded in the dashboard's inbox and the team is alerted (COMPLAINTS_WHATSAPP_NUMBER, else KITCHEN_WHATSAPP_NUMBER). Then:
  * - With the inbox on, staff answer in this chat (POST /support/reply; the bot then keeps quiet for
  *   SUPPORT_HOLD_MINUTES): "I've passed your chat to our team, someone will reply here in this chat."
  * - Without it, the restaurant's phone, unless that is this WhatsApp number (a call to it reaches nobody); with

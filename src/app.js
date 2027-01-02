@@ -79,8 +79,10 @@ app.get('/health', async (_req, res) => {
     ...(ai.ok ? {} : { openaiError: ai.error }),
     // "website": the restaurant's website takes the payment; whether it is on is the website's own setting.
     payment: payment.viaWebsite() || payment.isOnlinePaymentEnabled() ? config.payment.provider : 'none',
-    // false: no team number is set, so complaints and "talk to our team" requests alert nobody on WhatsApp.
+    // false: no team number is set (new orders, payments, checks and ratings; complaints too without the next one).
     team: orders.teamIsAlerted(),
+    // true: complaints, "talk to our team", cancels the bot cannot do and "order not received" go to their own number.
+    complaints: orders.complaintsNumberSet(),
     tenant: config.mdawra.tenant,
   });
 });

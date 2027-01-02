@@ -91,22 +91,40 @@ export const update = (entry) => {
   return entry;
 };
 
-/**
- * Whether anyone on the restaurant's side hears about a complaint, a "talk to the team" request or a missing order
- * here. Without a team number the customer is given the restaurant's phone instead of "someone will get back to you".
- */
+/** Whether the team (kitchen) number is set: new orders, payments, checks and ratings go to it (/health "team"). */
 export const teamIsAlerted = () => Boolean(config.kitchen.whatsappNumber);
 
 /**
- * Sends the team number a notice. It is recorded first and tried again later when WhatsApp refuses it, so it never
- * throws. `outcome` is what is known right now: 'none' (no team number is set), 'sent' (WhatsApp accepted it;
+ * The alerts that need a person for the customer: they go to the complaints number (COMPLAINTS_WHATSAPP_NUMBER)
+ * when one is set, and to the team number otherwise. Every other alert (a new order, a payment, a total or price to
+ * check, a switch to paying online, a rating) always goes to the team number.
+ */
+export const CUSTOMER_CARE_KINDS = new Set(['complaint', 'complaint-urgent', 'handoff', 'cancel', 'not-received']);
+
+/** The number an alert of this kind goes to; '' when there is none. */
+export const alertNumberFor = (kind) => (CUSTOMER_CARE_KINDS.has(kind) && config.complaints.whatsappNumber) || config.kitchen.whatsappNumber || '';
+
+/**
+ * Whether anyone on the restaurant's side hears about a complaint, a "talk to the team" request or a missing order
+ * here. Without it the customer is given the restaurant's phone instead of "someone will get back to you".
+ */
+export const careIsAlerted = () => Boolean(alertNumberFor('complaint'));
+
+/** Whether a complaints number of its own is set (/health "complaints"). */
+export const complaintsNumberSet = () => Boolean(config.complaints.whatsappNumber);
+
+/**
+ * Sends the team a notice: to the complaints number or the team number, as `alertNumberFor(kind)` says. It is
+ * recorded first and tried again later when WhatsApp refuses it, so it never throws. `outcome` is what is known
+ * right now: 'none' (no number is set for this kind), 'sent' (WhatsApp accepted it;
  * whether it was delivered is reported later by webhook) or 'failed' (refused for now, kept for another try).
  * `fallback` ({ to, message }) is what a customer is sent if the notice is given up on after all, so "I have
  * passed this to our team" is corrected when it turns out not to be true.
  */
 export const notifyKitchen = async (text, { id, kind = 'team', subject = null, fallback = null } = {}) => {
-  if (!config.kitchen.whatsappNumber) return { outcome: 'none', notice: null };
-  const notice = await notices.send({ id, to: config.kitchen.whatsappNumber, audience: 'team', kind, subject, message: { type: 'text', text }, fallback });
+  const to = alertNumberFor(kind);
+  if (!to) return { outcome: 'none', notice: null };
+  const notice = await notices.send({ id, to, audience: 'team', kind, subject, message: { type: 'text', text }, fallback });
   const outcome = ['QUEUED', 'FAILED'].includes(notice.state) ? 'failed' : 'sent';
   if (outcome === 'failed') {
     if (notice.error) console.error('[orders] kitchen notification failed', notice.error);

@@ -14,7 +14,8 @@ app.listen(config.port, async () => {
   if (!config.dataDir) console.warn('DATA_DIR not set — conversations, tracked orders, unanswered messages and orders on their way to the website are kept in memory only and lost on a restart');
   if (!config.whatsapp.verifyToken) console.warn('WHATSAPP_VERIFY_TOKEN not set — Meta cannot verify the webhook address');
   if (!isOpenAiConfigured()) console.warn('OPENAI_API_KEY not set — voice notes cannot be transcribed');
-  if (!orders.teamIsAlerted()) console.warn('KITCHEN_WHATSAPP_NUMBER not set — complaints, "talk to our team" and "order not received" alert nobody; customers are given the restaurant phone from the website settings instead');
+  if (!orders.careIsAlerted()) console.warn('Neither COMPLAINTS_WHATSAPP_NUMBER nor KITCHEN_WHATSAPP_NUMBER set — complaints, "talk to our team" and "order not received" alert nobody; customers are given the restaurant phone from the website settings instead');
+  else if (orders.complaintsNumberSet()) console.log('Complaints, "talk to our team", cancels the bot cannot do and "order not received" go to COMPLAINTS_WHATSAPP_NUMBER');
   orders.startPolling();
   startReconciling();
   // The owner's daily report on WhatsApp (DAILY_REPORT_TO); said at start whether it can work.

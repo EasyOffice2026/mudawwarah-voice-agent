@@ -130,6 +130,12 @@ export const config = {
     // After this long an unpaid online order is treated as abandoned and stops being tracked.
     paymentTimeoutMinutes: Number(process.env.PAYMENT_TIMEOUT_MINUTES || 60),
   },
+  complaints: {
+    // WhatsApp number (digits only, with country code) for the alerts that need a person for the customer:
+    // complaints (urgent ones and more about one too), "talk to our team", a cancel the bot cannot do and "order not
+    // received". Empty: those go to KITCHEN_WHATSAPP_NUMBER, as before. Everything else stays on the kitchen number.
+    whatsappNumber: process.env.COMPLAINTS_WHATSAPP_NUMBER || '',
+  },
   openai: {
     apiKey: process.env.OPENAI_API_KEY || '',
     baseUrl: (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, ''),

@@ -48,3 +48,5 @@ services:
         value: website
       - key: KITCHEN_WHATSAPP_NUMBER
         sync: false
+      - key: COMPLAINTS_WHATSAPP_NUMBER
+        sync: false
